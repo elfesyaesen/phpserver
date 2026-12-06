@@ -380,7 +380,18 @@ function waitHosts(d, status) {
   }, 2000);
 }
 // ---------------------------------------------------------- yerel ag paylasimi
-const lanUrl = s => (S.lan && S.lan.enabled && s.lanShared && s.lanPort && S.lan.ip) ? 'https://' + S.lan.ip + ':' + s.lanPort + '/' : '';
+const lanUrl = s => (S.lan && S.lan.enabled && s.lanShared && s.lanPort && S.lan.ip) ? (s.lanHttps ? 'https://' : 'http://') + S.lan.ip + ':' + s.lanPort + '/' : '';
+
+// Agda HTTP (varsayilan, uyarisiz) / HTTPS (kamera, konum, PWA icin; diger cihaza sertifika kurulur)
+function toggleLanHttps(s) {
+  if (s.lanHttps) {
+    run('site-lan-https', { name: s.name, on: false }, { ok: s.domain + ' ağda HTTP ile açılır', msg: 'Değiştiriliyor…' });
+    return;
+  }
+  confirmDlg(s.domain + ' ağda HTTPS ile açılsın mı?',
+    'Sadece kamera, mikrofon, konum veya PWA gibi HTTPS gerektiren özellikleri telefonda test edecekseniz açın. Diğer cihazlarda “Bağlantınız gizli değil” uyarısı çıkar; uyarının çıkmaması için o cihaza liste sayfasından sertifika kurulmalıdır. Normal kullanım için HTTP yeterlidir.',
+    'HTTPS kullan', () => run('site-lan-https', { name: s.name, on: true }, { ok: s.domain + ' ağda HTTPS ile açılır', msg: 'Değiştiriliyor…' }));
+}
 
 // Port secme penceresi (1024-65535). Dolu/ayrilmis port hatasini sunucu anlasilir sekilde dondurur.
 function portDialog(title, current, onSave) {
@@ -398,8 +409,11 @@ function portDialog(title, current, onSave) {
 function siteLanCell(s) {
   const sw = el('input', { type: 'checkbox', checked: !!s.lanShared, onchange: e => run('site-lan', { name: s.name, shared: e.target.checked },
     { ok: s.domain + (e.target.checked ? ' ağda paylaşılıyor' : ' artık paylaşılmıyor'), msg: e.target.checked ? 'Site paylaşılıyor…' : 'Paylaşım kapatılıyor…' }) });
-  return el('div', { style: 'display:flex;align-items:center;gap:10px' },
+  return el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
     el('label', { class: 'switch', title: 'Bu siteyi yerel ağda paylaş' }, sw, el('span', { class: 'track' })),
+    s.lanShared ? el('button', { class: 'pill ' + (s.lanHttps ? 'accent' : ''), style: 'cursor:pointer',
+      title: s.lanHttps ? 'HTTPS (diğer cihaza sertifika gerekir). HTTP\'ye dönmek için tıklayın.' : 'HTTP (uyarısız). HTTPS gerekiyorsa tıklayın.',
+      onclick: () => toggleLanHttps(s) }, s.lanHttps ? 'HTTPS' : 'HTTP') : null,
     s.lanPort ? btn(':' + s.lanPort, { cls: 'sm ghost mono', title: 'Portu değiştir',
       onclick: () => portDialog(s.domain + ' · ağ portu', s.lanPort, port => run('site-lan', { name: s.name, shared: !!s.lanShared, port },
         { ok: s.domain + ' portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) }) : null);
@@ -435,7 +449,7 @@ function lanCard() {
       return n ? n + ' site paylaşılıyor. Hangi sitelerin paylaşılacağını aşağıdaki listeden seçebilir, portlarını değiştirebilirsiniz.'
                : 'Henüz paylaşılan site yok: aşağıdaki listeden paylaşmak istediğiniz siteleri seçin.';
     })()),
-    L.caFingerprint ? el('p', { style: 'margin:12px 0 0;font-size:12px;color:var(--muted)' }, 'Sertifika parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null));
+    L.caFingerprint && L.anyHttps ? el('p', { style: 'margin:12px 0 0;font-size:12px;color:var(--muted)' }, 'Sertifika parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null));
 }
 
 function hostsBanner() {
@@ -622,7 +636,7 @@ function renderSites(root) {
       : !list.length ? el('div', { class: 'empty' }, el('p', {}, 'Aramayla eşleşen site yok.'))
       : el('table', {},
           el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:210px' }, 'PHP'),
-            S.lan && S.lan.enabled ? el('th', { style: 'width:150px' }, 'Yerel ağ') : null, el('th', { style: 'width:1%' }, ''))),
+            S.lan && S.lan.enabled ? el('th', { style: 'width:210px' }, 'Yerel ağ') : null, el('th', { style: 'width:1%' }, ''))),
           el('tbody', {}, list.map(s => el('tr', {},
             el('td', {}, el('a', { class: 'site-name', href: siteUrl(s), target: '_blank', rel: 'noopener' }, s.domain),
               s.hostsOk === false ? el('button', { class: 'pill warn', style: 'margin-left:8px;cursor:pointer', title: 'Yönetici izni ver', onclick: hostsDialog }, 'İzin bekliyor') : null,

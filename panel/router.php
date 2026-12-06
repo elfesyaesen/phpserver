@@ -175,6 +175,9 @@ function api(string $action, array $in): array
         case 'lan-private':
             return ps(['lan', 'private']);
 
+        case 'site-lan-https':
+            return ps(['site', 'lan', need($in, 'name', RE_NAME, 'site adi'), 'https', empty($in['on']) ? 'off' : 'on']);
+
         case 'lan-port':
             return ps(['lan', 'port', (string) need_port($in)]);
 

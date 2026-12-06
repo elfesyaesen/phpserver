@@ -1,16 +1,10 @@
 
-# {{DOMAIN}} yerel ag paylasimi: https://<bilgisayarin IP'si>:{{LAN_PORT}}
+# {{DOMAIN}} yerel ag paylasimi (HTTP): http://<bilgisayarin IP'si>:{{LAN_PORT}}
+# Varsayilan: duz HTTP. Diger cihazlarda sertifika uyarisi cikmaz. HTTPS gerekiyorsa
+# (kamera, konum, PWA) site icin HTTPS secilir: vhost-lan-https.conf.tpl
 <VirtualHost *:{{LAN_PORT}}>
     ServerName {{DOMAIN}}
     DocumentRoot "{{DOCROOT}}"
-
-    SSLEngine on
-    SSLCertificateFile    "{{ROOT}}/ssl/{{DOMAIN}}.pem"
-    SSLCertificateKeyFile "{{ROOT}}/ssl/{{DOMAIN}}-key.pem"
-
-    # Adres http:// ile yazilirsa (SSL portuna duz HTTP) https:// adresine yonlendir. Bu durumda istek
-    # cozumlenemedigi icin Host bilgisi yoktur; bilgisayarin ag IP'si kullanilir (IP degisince yeniden uretilir).
-    ErrorDocument 400 "https://{{LAN_IP}}:{{LAN_PORT}}/"
 
     <Directory "{{DOCROOT}}">
         Options Indexes FollowSymLinks ExecCGI

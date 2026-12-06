@@ -14,10 +14,12 @@ $sites = [];
 foreach (glob($root . '/config/sites/*.json') ?: [] as $f) {
     $s = json_decode((string) file_get_contents($f), true);
     if (is_array($s) && !empty($s['lanPort']) && !empty($s['lanShared'])) {
-        $sites[] = ['name' => (string) $s['name'], 'domain' => (string) $s['domain'], 'port' => (int) $s['lanPort']];
+        $sites[] = ['name' => (string) $s['name'], 'domain' => (string) $s['domain'], 'port' => (int) $s['lanPort'], 'https' => !empty($s['lanHttps'])];
     }
 }
 usort($sites, fn($a, $b) => strcmp($a['name'], $b['name']));
+// Sertifika bolumu sadece HTTPS ile paylasilan site varsa gosterilir (HTTP sitelerde gerek yok)
+$anyHttps = (bool) array_filter($sites, fn($s) => $s['https']);
 
 $fingerprint = '';
 $ca = __DIR__ . '/phpserver-ca.crt';
@@ -63,7 +65,7 @@ $h = fn(string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
   <div class="card">
     <?php if (!$sites): ?>
       <p class="note" style="margin:0">Henüz paylaşılan site yok.</p>
-    <?php else: foreach ($sites as $s): $url = 'https://' . $ip . ':' . $s['port'] . '/'; ?>
+    <?php else: foreach ($sites as $s): $url = ($s['https'] ? 'https://' : 'http://') . $ip . ':' . $s['port'] . '/'; ?>
       <a class="site" href="<?= $h($url) ?>">
         <span><b><?= $h($s['name']) ?></b><small><?= $h($s['domain']) ?></small></span>
         <span class="url"><?= $h($ip . ':' . $s['port']) ?></span>
@@ -71,9 +73,10 @@ $h = fn(string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
     <?php endforeach; endif; ?>
   </div>
 
+  <?php if ($anyHttps): ?>
   <div class="card">
     <h2>“Bağlantınız gizli değil” uyarısı çıkarsa</h2>
-    <p style="margin:0 0 14px">Siteler HTTPS ile açılır. Uyarının çıkmaması için bu cihaza phpserver sertifikasını <b>bir kez</b> kurun. Kurmak istemezseniz uyarıda <b>Gelişmiş → Devam et</b> diyerek de açabilirsiniz.</p>
+    <p style="margin:0 0 14px">Bazı siteler HTTPS ile açılır. Uyarının çıkmaması için bu cihaza phpserver sertifikasını <b>bir kez</b> kurun. Kurmak istemezseniz uyarıda <b>Gelişmiş → Devam et</b> diyerek de açabilirsiniz.</p>
     <p style="margin:0 0 16px"><a class="btn" href="/phpserver-ca.crt" download>Sertifikayı indir</a></p>
 
     <details><summary>Android</summary><ol>
@@ -102,6 +105,7 @@ $h = fn(string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
     <?php endif; ?>
     <p class="note" style="margin:14px 0 0">Sertifikayı sadece kendi cihazlarınıza ve güvendiğiniz bir geliştiricinin bilgisayarı için kurun. İşiniz bitince cihazın sertifika ayarlarından kaldırabilirsiniz.</p>
   </div>
+  <?php endif; ?>
 </main>
 </body>
 </html>

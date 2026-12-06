@@ -425,7 +425,8 @@ function Build-ApacheConfig {
         if ($lanOn -and (Test-SiteLanShared $s)) {
             $v.LAN_PORT = $s.lanPort
             $v.LAN_IP = @((Get-LanSettings $c).ips)[0]
-            $conf += "`r`n" + (Expand-Template (Get-Template 'vhost-lan.conf.tpl') $v)
+            $tpl = if (Test-SiteLanHttps $s) { 'vhost-lan-https.conf.tpl' } else { 'vhost-lan.conf.tpl' }
+            $conf += "`r`n" + (Expand-Template (Get-Template $tpl) $v)
         }
         Write-TextFile (Join-Path $sitesDir "$($s.name).conf") $conf
     }
@@ -829,6 +830,29 @@ function Test-SiteLanShared($Site) {
     ($Site.PSObject.Properties.Name -contains 'lanShared') -and [bool]$Site.lanShared -and ($Site.PSObject.Properties.Name -contains 'lanPort')
 }
 
+# Agda HTTPS mi? Varsayilan HTTP: diger cihazlarda sertifika uyarisi cikmasin
+function Test-SiteLanHttps($Site) {
+    ($Site.PSObject.Properties.Name -contains 'lanHttps') -and [bool]$Site.lanHttps
+}
+
+function Get-SiteLanUrl($Site, [string]$Ip) {
+    $scheme = if (Test-SiteLanHttps $Site) { 'https' } else { 'http' }
+    "${scheme}://${Ip}:$($Site.lanPort)"
+}
+
+# Agda HTTPS ac/kapat (kamera, konum, PWA gibi ozellikler HTTPS ister; diger cihaza sertifika kurulmalidir)
+function Set-SiteLanHttps([string]$Name, [bool]$On) {
+    Assert-Admin
+    $c = Get-StackConfig
+    $s = Get-Site $Name
+    $s | Add-Member -NotePropertyName lanHttps -NotePropertyValue $On -Force
+    Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
+    if ($On) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
+    if (Test-LanEnabled $c) { Update-Apache }
+    if ($On) { Write-Ok "$($s.domain) agda HTTPS ile acilir. Diger cihazlarda uyari cikmamasi icin liste sayfasindan sertifika kurulmalidir." }
+    else { Write-Ok "$($s.domain) agda HTTP ile acilir (sertifika gerekmez)" }
+}
+
 # Liste sayfasi + paylasilan sitelerin portlari
 function Get-LanPorts($Config) {
     $ports = @((Get-LanSettings $Config).port)
@@ -866,12 +890,12 @@ function Set-SiteLan([string]$Name, [bool]$Shared, [int]$Port = 0) {
     Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
     if (-not ($s.PSObject.Properties.Name -contains 'lanPort')) { Initialize-LanPorts $c; $s = Get-Site $Name }
     if (Test-LanEnabled $c) {
-        if ($Shared) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
+        if ($Shared -and (Test-SiteLanHttps $s)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
         Update-Apache
     }
     $ip = @((Get-LanSettings $c).ips)[0]
     if (-not $Shared) { Write-Ok "$($s.domain) yerel agda paylasilmiyor" }
-    elseif (Test-LanEnabled $c) { Write-Ok "$($s.domain) yerel agda paylasiliyor: https://${ip}:$($s.lanPort)" }
+    elseif (Test-LanEnabled $c) { Write-Ok "$($s.domain) yerel agda paylasiliyor: $(Get-SiteLanUrl $s $ip)" }
     else { Write-Ok "$($s.domain) paylasima eklendi (port $($s.lanPort)). Yerel ag paylasimi acilinca yayina girer." }
 }
 
@@ -978,7 +1002,7 @@ function Enable-Lan {
     Update-Apache
     Write-Ok "Yerel ag paylasimi acik: http://$($lan.ips[0]):$($lan.port)"
     $shared = @(Get-Sites | Where-Object { Test-SiteLanShared $_ })
-    foreach ($s in $shared) { Write-Info "$($s.domain)  ->  https://$($lan.ips[0]):$($s.lanPort)" }
+    foreach ($s in $shared) { Write-Info "$($s.domain)  ->  $(Get-SiteLanUrl $s $lan.ips[0])" }
     if (-not $shared.Count) { Write-Info "Henuz paylasilan site yok. Panelde siteler listesinden ya da 'phpserver site lan <ad> on' ile secin." }
     if (@(Get-PublicNetworks).Count) { Write-Warn "Ag baglantiniz 'Genel' olarak isaretli; diger cihazlar baglanamaz. Panelden 'Ozel ag yap' ile duzeltebilirsiniz." }
 }
@@ -1004,6 +1028,7 @@ function Get-LanState($Config) {
         indexUrl       = if ($ip) { "http://${ip}:$($lan.port)/" } else { '' }
         publicNetworks = @(if ($lan.enabled) { Get-PublicNetworks })
         caFingerprint  = if ($lan.enabled) { [string](Get-LanCaFingerprint) } else { '' }
+        anyHttps       = [bool](@(Get-Sites | Where-Object { (Test-SiteLanShared $_) -and (Test-SiteLanHttps $_) }).Count)
     }
 }
 
