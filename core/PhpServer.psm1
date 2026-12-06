@@ -1,0 +1,1454 @@
+#Requires -Version 5.1
+# phpserver cekirdek modulu
+# Tum is mantigi burada; CLI (bin\phpserver.ps1) ve panel bu fonksiyonlari cagirir.
+# Windows PowerShell 5.1 ile uyumlu yazilmistir (?? , ?: , -AsHashtable KULLANMAYIN).
+
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+
+$script:Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$script:ApacheSvc = 'phpserver-apache'
+$script:DbSvc = 'phpserver-mariadb'
+$script:HostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$script:HostsMark = '# phpserver'
+
+# ---------------------------------------------------------------- yardimcilar
+
+function Get-PsRoot { $script:Root }
+
+function Join-Root {
+    $p = $script:Root
+    foreach ($x in $args) { $p = Join-Path $p $x }
+    $p
+}
+
+function ConvertTo-FwdPath([string]$Path) { $Path -replace '\\', '/' }
+
+function Write-Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
+function Write-Ok([string]$m) { Write-Host "  [OK] $m" -ForegroundColor Green }
+function Write-Info([string]$m) { Write-Host "  $m" }
+function Write-Warn([string]$m) { Write-Host "  [UYARI] $m" -ForegroundColor Yellow }
+
+function New-Dir([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Force -Path $Path | Out-Null }
+}
+
+function Write-TextFile([string]$Path, [string]$Text) {
+    New-Dir (Split-Path $Path)
+    [IO.File]::WriteAllText($Path, $Text, $script:Utf8NoBom)
+}
+
+function Read-JsonFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+}
+
+function Write-JsonFile([string]$Path, $Object) {
+    Write-TextFile $Path ($Object | ConvertTo-Json -Depth 10)
+}
+
+function Get-Template([string]$Name) { [IO.File]::ReadAllText((Join-Root 'templates' $Name)) }
+
+function Expand-Template([string]$Text, [hashtable]$Vars) {
+    foreach ($k in $Vars.Keys) { $Text = $Text.Replace('{{' + $k + '}}', [string]$Vars[$k]) }
+    if ($Text -match '\{\{([A-Z0-9_]+)\}\}') { throw "Sablonda doldurulmamis alan: $($Matches[1])" }
+    $Text
+}
+
+# Harici program calistirir; PS 5.1'de stderr'in hata sayilmasini engeller.
+function Invoke-Native {
+    param([string]$Exe, [string[]]$Arguments = @())
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $old }
+    [pscustomobject]@{ Code = $code; Output = (@($out) -join "`n").Trim() }
+}
+
+function Test-Admin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-Admin {
+    if (-not (Test-Admin)) { throw "Bu islem yonetici yetkisi gerektirir. Terminali 'Yonetici olarak calistir' ile acin." }
+}
+
+# Windows varsayilanini (SystemDefault: TLS 1.3 dahil) EZMEDEN eski .NET'lerde TLS 1.2/1.3'u acar.
+function Set-TlsProtocols {
+    $p = [Net.ServicePointManager]::SecurityProtocol
+    if ($p -eq [Net.SecurityProtocolType]::SystemDefault) { return }
+    $p = $p -bor [Net.SecurityProtocolType]::Tls12
+    try { $p = $p -bor [Net.SecurityProtocolType]'Tls13' } catch { }
+    [Net.ServicePointManager]::SecurityProtocol = $p
+}
+
+# Get-FileHash yerine .NET: PS 5.1, PowerShell 7 icinden baslatilinca Get-FileHash'i bulamayabiliyor.
+function Get-FileSha256([string]$Path) {
+    $s = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        (($sha.ComputeHash($s) | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally { $s.Dispose() }
+}
+
+# ---------------------------------------------------------------- yapilandirma
+
+function Get-StackConfig {
+    $c = Read-JsonFile (Join-Root 'config' 'stack.json')
+    if (-not $c) { throw 'phpserver kurulu degil (config\stack.json yok). Once install.ps1 calistirin.' }
+    $c
+}
+
+function Save-StackConfig($Config) { Write-JsonFile (Join-Root 'config' 'stack.json') $Config }
+
+function Get-Manifest {
+    $m = Read-JsonFile (Join-Root 'manifest' 'versions.json')
+    if (-not $m) { throw 'manifest\versions.json bulunamadi' }
+    $m
+}
+
+function Get-HttpsSuffix($Config) { if ([int]$Config.ports.https -eq 443) { '' } else { ':' + $Config.ports.https } }
+function Get-HttpSuffix($Config) { if ([int]$Config.ports.http -eq 80) { '' } else { ':' + $Config.ports.http } }
+
+# ---------------------------------------------------------------- indirme / arsiv / junction
+
+function Invoke-Download {
+    param([string[]]$Urls, [string]$Dest, [string]$Sha256)
+    if (Test-Path -LiteralPath $Dest) {
+        if (-not $Sha256 -or (Get-FileSha256 $Dest) -eq $Sha256.ToLower()) {
+            Write-Info "Onbellekte: $(Split-Path $Dest -Leaf)"
+            return
+        }
+        Remove-Item -LiteralPath $Dest -Force
+    }
+    New-Dir (Split-Path $Dest)
+    Set-TlsProtocols
+    $tmp = "$Dest.part"
+    $lastErr = $null
+    foreach ($u in $Urls) {
+        if (-not $u) { continue }
+        $oldPP = $ProgressPreference
+        try {
+            Write-Info "Indiriliyor: $u"
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $u -OutFile $tmp -UseBasicParsing -TimeoutSec 60 -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) phpserver'
+            if ($Sha256) {
+                $h = Get-FileSha256 $tmp
+                if ($h -ne $Sha256.ToLower()) { throw "SHA256 uyusmuyor (beklenen $Sha256, gelen $h)" }
+            }
+            Move-Item -LiteralPath $tmp -Destination $Dest -Force
+            return
+        } catch {
+            $lastErr = $_.Exception.Message
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            Write-Warn "Basarisiz: $lastErr"
+        } finally { $ProgressPreference = $oldPP }
+    }
+    throw "Indirilemedi: $(Split-Path $Dest -Leaf). Son hata: $lastErr"
+}
+
+# $SubDir: arsiv icindeki alt klasor; '*' = tek ust klasor varsa onu al; bos = arsivin koku
+function Expand-ZipTo {
+    param([string]$Zip, [string]$Dest, [string]$SubDir)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $tmp = Join-Root 'tmp' ('x_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Dir (Split-Path $tmp)
+    [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $tmp)
+    try {
+        $src = $tmp
+        if ($SubDir -eq '*') {
+            $items = @(Get-ChildItem -LiteralPath $tmp)
+            if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $src = $items[0].FullName }
+        } elseif ($SubDir) {
+            $src = Join-Path $tmp $SubDir
+            if (-not (Test-Path -LiteralPath $src)) { throw "Arsivde '$SubDir' klasoru yok: $Zip" }
+        }
+        if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+        New-Dir (Split-Path $Dest)
+        Move-Item -LiteralPath $src -Destination $Dest
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+    }
+}
+
+function Get-JunctionTarget([string]$Link) {
+    $i = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+    if ($i -and $i.LinkType -eq 'Junction') { return @($i.Target)[0] }
+    $null
+}
+
+# Junction'i guvenle kaldirir (hedef klasorun icerigine dokunmaz).
+function Remove-Junction([string]$Link) {
+    $i = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+    if (-not $i) { return }
+    if ($i.LinkType -ne 'Junction') { throw "$Link bir junction degil, silinmedi." }
+    [IO.Directory]::Delete($Link, $false)
+}
+
+function Set-Junction([string]$Link, [string]$Target) {
+    if (-not (Test-Path -LiteralPath $Target)) { throw "Junction hedefi yok: $Target" }
+    Remove-Junction $Link
+    New-Dir (Split-Path $Link)
+    New-Item -ItemType Junction -Path $Link -Target $Target | Out-Null
+}
+
+# ---------------------------------------------------------------- sistem kontrolleri
+
+function Get-PortOwner([int]$Port) {
+    $c = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $c) { return $null }
+    $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+    if ($p) {
+        $path = $null
+        try { $path = $p.Path } catch { }
+        return [pscustomobject]@{ Name = $p.ProcessName; Pid = $p.Id; Path = $path }
+    }
+    [pscustomobject]@{ Name = '?'; Pid = $c.OwningProcess; Path = $null }
+}
+
+# Port bos mu, ya da zaten phpserver'in kendi programi mi dinliyor?
+function Test-PortAvailable([int]$Port) {
+    $o = Get-PortOwner $Port
+    if (-not $o) { return $true }
+    if ($o.Path -and $o.Path.StartsWith($script:Root, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $false
+}
+
+function Get-VcRedistVersion {
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64',
+                   'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\X64') {
+        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+        if ($p -and $p.Installed -eq 1) { return [version]('{0}.{1}.{2}' -f $p.Major, $p.Minor, $p.Bld) }
+    }
+    $null
+}
+
+function Install-VcRedist($Manifest) {
+    $min = [version]$Manifest.vcredist.minVersion
+    $cur = Get-VcRedistVersion
+    if ($cur -and $cur -ge $min) { Write-Ok "Visual C++ runtime $cur"; return }
+    Write-Info "Visual C++ runtime kuruluyor (mevcut: $cur, gereken: $min+)"
+    $exe = Join-Root 'downloads' 'vc_redist.x64.exe'
+    if (Test-Path $exe) { Remove-Item $exe -Force }
+    Invoke-Download @($Manifest.vcredist.url) $exe $null
+    $sig = Get-AuthenticodeSignature $exe
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
+        throw 'vc_redist.x64.exe imzasi gecersiz, kurulum durduruldu.'
+    }
+    $p = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+    if (@(0, 1638, 3010) -notcontains $p.ExitCode) { throw "VC++ runtime kurulamadi (cikis kodu $($p.ExitCode))" }
+    if ($p.ExitCode -eq 3010) { Write-Warn 'VC++ runtime icin yeniden baslatma gerekebilir.' }
+    Write-Ok 'Visual C++ runtime kuruldu'
+}
+
+# ---------------------------------------------------------------- SSL (mkcert)
+
+function Get-MkcertExe { Join-Root 'tools' 'mkcert.exe' }
+
+# mkcert -install, CA'yi kullanici deposuna ekler ve Windows bir onay penceresi gosterir.
+# Bunun yerine CA'yi olusturup certutil ile MAKINE deposuna ekliyoruz: pencere cikmaz,
+# Chrome/Edge/Firefox (kurumsal kokler) hepsi guvenir.
+function Install-Mkcert($Manifest) {
+    $exe = Get-MkcertExe
+    Invoke-Download @($Manifest.mkcert.url) $exe $Manifest.mkcert.sha256
+    $caRoot = Get-MkcertCaRoot
+    New-Dir $caRoot
+    if (Test-OwnCaRoot $caRoot) {
+        # CA anahtariyla her siteye guvenilen sertifika uretilebilir: sadece Administrators ve SYSTEM okuyabilsin
+        $null = Invoke-Native 'icacls.exe' @($caRoot, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F')
+    }
+    $rootPem = Join-Path $caRoot 'rootCA.pem'
+    if (-not (Test-Path $rootPem)) {
+        # herhangi bir sertifika uretimi CA yoksa olusturur (guven deposuna eklemeden)
+        $tmp = Join-Root 'tmp'
+        New-Dir $tmp
+        $r = Invoke-Mkcert @('-cert-file', (Join-Path $tmp 'ca-init.pem'), '-key-file', (Join-Path $tmp 'ca-init-key.pem'), 'localhost')
+        Remove-Item (Join-Path $tmp 'ca-init*.pem') -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $rootPem)) { throw "Yerel sertifika otoritesi olusturulamadi: $($r.Output)" }
+    }
+    $r = Invoke-Native 'certutil.exe' @('-addstore', '-f', 'Root', $rootPem)
+    if ($r.Code -ne 0) { throw "Sertifika otoritesi Windows guven deposuna eklenemedi: $($r.Output)" }
+    Write-Ok 'Yerel sertifika otoritesi hazir (Windows guven deposuna eklendi)'
+}
+
+# CA phpserver klasorunde mi? (eski kurulumlar kullanicinin kendi mkcert klasorunu kullaniyordu)
+function Test-OwnCaRoot([string]$CaRoot) {
+    $CaRoot.TrimEnd('\').StartsWith((Join-Root 'ssl').TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Sadece phpserver'in kendi CA'si guven deposundan cikarilir; kullanicinin kisisel mkcert CA'sina
+# baska araclar da guveniyor olabilir, ona dokunulmaz.
+function Remove-MkcertTrust {
+    $caRoot = Get-MkcertCaRoot
+    if (-not (Test-OwnCaRoot $caRoot)) { Write-Info "Ortak mkcert CA'si ($caRoot) guven deposunda birakildi"; return }
+    $rootPem = Join-Path $caRoot 'rootCA.pem'
+    if (-not (Test-Path $rootPem)) { return }
+    $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $rootPem
+    $null = Invoke-Native 'certutil.exe' @('-delstore', 'Root', $cert.Thumbprint)
+}
+
+# CA klasoru kurulumda config'e yazilir; boylece panel (SYSTEM hesabi) da ayni CA ile sertifika uretir.
+function Get-MkcertCaRoot {
+    $c = Read-JsonFile (Join-Root 'config' 'stack.json')
+    if ($c -and ($c.PSObject.Properties.Name -contains 'caRoot') -and $c.caRoot) { return $c.caRoot }
+    Join-Root 'ssl' 'ca'
+}
+
+function Invoke-Mkcert([string[]]$Arguments) {
+    $old = $env:CAROOT
+    $env:CAROOT = Get-MkcertCaRoot
+    try { Invoke-Native (Get-MkcertExe) $Arguments } finally { $env:CAROOT = $old }
+}
+
+function New-Cert([string]$Name, [string[]]$Names) {
+    $cert = Join-Root 'ssl' "$Name.pem"
+    $key = Join-Root 'ssl' "$Name-key.pem"
+    New-Dir (Join-Root 'ssl')
+    $r = Invoke-Mkcert (@('-cert-file', $cert, '-key-file', $key) + $Names)
+    if ($r.Code -ne 0) { throw "Sertifika uretilemedi ($Name): $($r.Output)" }
+}
+
+# Mozilla CA paketi + mkcert kok sertifikasi -> PHP curl/openssl icin (yerel siteler de guvenilir olur)
+function Update-CaBundle($Manifest) {
+    $dl = Join-Root 'downloads' 'cacert.pem'
+    Invoke-Download @($Manifest.cacert.url) $dl $Manifest.cacert.sha256
+    $text = [IO.File]::ReadAllText($dl)
+    $rootCa = Join-Path (Get-MkcertCaRoot) 'rootCA.pem'
+    if (Test-Path $rootCa) {
+        $text = $text.TrimEnd() + "`n`nphpserver yerel CA (mkcert)`n===========================`n" + [IO.File]::ReadAllText($rootCa)
+    }
+    Write-TextFile (Join-Root 'ssl' 'cacert.pem') $text
+}
+
+# ---------------------------------------------------------------- Apache
+
+function Get-HttpdExe { Join-Root 'apache' 'current' 'bin' 'httpd.exe' }
+function Get-HttpdConf { Join-Root 'generated' 'apache' 'httpd.conf' }
+
+function Install-Apache($Manifest) {
+    $a = $Manifest
+    if ($Manifest.PSObject.Properties.Name -contains 'apache') { $a = $Manifest.apache }
+    if (Test-NewerInstalled 'apache' '' $a.version) { return }
+    $dir = Join-Root 'apache' $a.version
+    if (-not (Test-Path (Join-Path $dir 'bin\httpd.exe'))) {
+        $zip = Join-Root 'downloads' (Split-Path $a.url -Leaf)
+        Invoke-Download @($a.url) $zip $a.sha256
+        Expand-ZipTo $zip $dir 'Apache24'
+    }
+    $so = Join-Path $dir 'modules\mod_fcgid.so'
+    if (-not (Test-Path $so)) {
+        $zip = Join-Root 'downloads' (Split-Path $a.fcgid.url -Leaf)
+        Invoke-Download @($a.fcgid.url) $zip $a.fcgid.sha256
+        $tmp = Join-Root 'tmp' 'fcgid'
+        Expand-ZipTo $zip $tmp ''
+        $found = Get-ChildItem -LiteralPath $tmp -Recurse -Filter 'mod_fcgid.so' | Select-Object -First 1
+        if (-not $found) { throw 'mod_fcgid.so arsivde bulunamadi' }
+        Copy-Item -LiteralPath $found.FullName -Destination $so
+        Remove-Item -LiteralPath $tmp -Recurse -Force
+    }
+    Set-Junction (Join-Root 'apache' 'current') $dir
+    Write-Ok "Apache $($a.version) + mod_fcgid $($a.fcgid.version)"
+}
+
+function Get-ListenLines($Config) {
+    $lines = @()
+    foreach ($p in @($Config.ports.http, $Config.ports.https)) {
+        if ($Config.listen -eq 'all') { $lines += "Listen $p" }
+        else { $lines += "Listen 127.0.0.1:$p"; $lines += "Listen [::1]:$p" }
+    }
+    $lines -join "`r`n"
+}
+
+function Get-PhpCgiPath([string]$Branch) { (ConvertTo-FwdPath (Join-Root 'php' $Branch 'php-cgi.exe')) }
+
+# Sitenin kullanacagi PHP dalini cozer ("default" -> genel varsayilan)
+function Resolve-SitePhp($Site, $Config) {
+    $b = $Config.phpDefault
+    if ($Site -and $Site.php -and $Site.php -ne 'default') { $b = $Site.php }
+    if (-not (Test-PhpInstalled $b)) {
+        Write-Warn "PHP $b kurulu degil, varsayilan ($($Config.phpDefault)) kullaniliyor"
+        $b = $Config.phpDefault
+    }
+    $b
+}
+
+function Build-ApacheConfig {
+    $c = Get-StackConfig
+    $root = ConvertTo-FwdPath $script:Root
+    foreach ($d in 'logs\apache', 'logs\sites', 'tmp', 'www') { New-Dir (Join-Root $d) }
+
+    $vars = @{
+        ROOT       = $root
+        LISTEN     = (Get-ListenLines $c)
+        SYSTEMROOT = (ConvertTo-FwdPath $env:SystemRoot)
+    }
+    Write-TextFile (Get-HttpdConf) (Expand-Template (Get-Template 'httpd.conf.tpl') $vars)
+
+    $sitesDir = Join-Root 'generated' 'apache' 'sites'
+    New-Dir $sitesDir
+    Get-ChildItem -LiteralPath $sitesDir -Filter '*.conf' | Remove-Item -Force
+
+    $common = @{ ROOT = $root; HTTP_PORT = $c.ports.http; HTTPS_PORT = $c.ports.https }
+
+    $v = $common.Clone()
+    $v.PHP_CGI = Get-PhpCgiPath (Resolve-SitePhp $null $c)
+    $v.PHP = $c.phpDefault
+    Write-TextFile (Join-Path $sitesDir '000-localhost.conf') (Expand-Template (Get-Template 'vhost-localhost.conf.tpl') $v)
+
+    foreach ($s in Get-Sites) {
+        $branch = Resolve-SitePhp $s $c
+        $v = $common.Clone()
+        $v.NAME = $s.name
+        $v.DOMAIN = $s.domain
+        $v.DOCROOT = ConvertTo-FwdPath $s.docroot
+        $v.PHP = $branch
+        $v.PHP_CGI = Get-PhpCgiPath $branch
+        $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
+        Write-TextFile (Join-Path $sitesDir "$($s.name).conf") (Expand-Template (Get-Template 'vhost.conf.tpl') $v)
+    }
+}
+
+function Test-ApacheConfig {
+    $r = Invoke-Native (Get-HttpdExe) @('-t', '-f', (Get-HttpdConf))
+    if ($r.Code -ne 0) { throw "Apache yapilandirmasi hatali:`n$($r.Output)" }
+    $true
+}
+
+# ---------------------------------------------------------------- PHP
+
+function Get-PhpBranches {
+    $dir = Join-Root 'php'
+    if (-not (Test-Path $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -match '^\d+\.\d+$' -and $_.LinkType -eq 'Junction' } |
+        Sort-Object { [version]$_.Name } -Descending | ForEach-Object { $_.Name })
+}
+
+function Test-PhpInstalled([string]$Branch) { Test-Path (Join-Root 'php' $Branch 'php-cgi.exe') }
+
+function Get-PhpInfo([string]$Branch) {
+    $t = Get-JunctionTarget (Join-Root 'php' $Branch)
+    [pscustomobject]@{ Branch = $Branch; Version = (Split-Path $t -Leaf); Path = $t; Ini = (Join-Root 'php' $Branch 'php.ini') }
+}
+
+# Daha yeni bir surum zaten kuruluysa (update ile) manifest'teki eski surume DONULMEZ.
+function Test-NewerInstalled([string]$Kind, [string]$Branch, [string]$Version) {
+    $cur = Get-CurrentVersion $Kind $Branch
+    if ($cur -and (ConvertTo-VersionKey $cur) -gt (ConvertTo-VersionKey $Version)) {
+        Write-Ok "$Kind $cur kurulu (paketteki $Version daha eski, atlandi)"
+        return $true
+    }
+    $false
+}
+
+function Install-Php($Entry) {
+    if (Test-NewerInstalled 'php' $Entry.branch $Entry.version) { return }
+    $dir = Join-Root 'php' $Entry.version
+    $link = Join-Root 'php' $Entry.branch
+    if (-not (Test-Path (Join-Path $dir 'php-cgi.exe'))) {
+        $zip = Join-Root 'downloads' (Split-Path $Entry.url -Leaf)
+        $archive = $Entry.url -replace '/downloads/releases/', '/downloads/releases/archives/'
+        Invoke-Download @($Entry.url, $archive) $zip $Entry.sha256
+        Expand-ZipTo $zip $dir ''
+    }
+    # Aktif surumun php.ini'si yeni surume tasinir (kullanici ayarlari korunur; geri al + tekrar guncelle'de de)
+    $oldTarget = Get-JunctionTarget $link
+    $ini = Join-Path $dir 'php.ini'
+    if ($oldTarget -and $oldTarget -ne $dir -and (Test-Path (Join-Path $oldTarget 'php.ini'))) {
+        Copy-Item (Join-Path $oldTarget 'php.ini') $ini -Force
+        Write-Info "php.ini $(Split-Path $oldTarget -Leaf) surumunden tasindi"
+    }
+    Set-Junction $link $dir
+    if (-not (Test-Path $ini)) { New-PhpIni $Entry.branch }
+    Write-Ok "PHP $($Entry.version)"
+}
+
+function New-PhpIni([string]$Branch) {
+    $phpDir = Join-Root 'php' $Branch
+    $base = [IO.File]::ReadAllText((Join-Path $phpDir 'php.ini-development'))
+    $wanted = 'bz2', 'curl', 'exif', 'fileinfo', 'ftp', 'gd', 'gettext', 'gmp', 'intl', 'mbstring', 'mysqli',
+              'openssl', 'pdo_mysql', 'pdo_sqlite', 'soap', 'sockets', 'sodium', 'sqlite3', 'xsl', 'zip'
+    $lines = @()
+    foreach ($x in $wanted) { if (Test-Path (Join-Path $phpDir "ext\php_$x.dll")) { $lines += "extension=$x" } }
+    if (Test-Path (Join-Path $phpDir 'ext\php_opcache.dll')) { $lines += 'zend_extension=opcache' }
+    foreach ($d in 'logs\php', 'tmp\sessions') { New-Dir (Join-Root $d) }
+    $vars = @{
+        ROOT       = (ConvertTo-FwdPath $script:Root)
+        PHPDIR     = (ConvertTo-FwdPath $phpDir)
+        BRANCH     = $Branch
+        EXTENSIONS = ($lines -join "`r`n")
+    }
+    $over = Expand-Template (Get-Template 'php.ini.tpl') $vars
+    Write-TextFile (Join-Path $phpDir 'php.ini') ($base.TrimEnd() + "`r`n`r`n" + $over)
+}
+
+# Komut satirindaki "php" komutu icin php\default junction'i
+function Set-CliPhp([string]$Branch) {
+    $t = Get-JunctionTarget (Join-Root 'php' $Branch)
+    Set-Junction (Join-Root 'php' 'default') $t
+}
+
+function Set-DefaultPhp([string]$Branch) {
+    if (-not (Test-PhpInstalled $Branch)) { throw "PHP $Branch kurulu degil. Kurulu olanlar: $((Get-PhpBranches) -join ', ')" }
+    $c = Get-StackConfig
+    $c.phpDefault = $Branch
+    Save-StackConfig $c
+    Set-CliPhp $Branch
+    Update-Apache
+    Write-Ok "Varsayilan PHP: $Branch"
+}
+
+# ---------------------------------------------------------------- MariaDB
+
+function Get-MariaDbDataDir([string]$Branch) { Join-Root 'data' 'mariadb' $Branch }
+
+function Get-MariaDbBranches {
+    $dir = Join-Root 'mariadb'
+    if (-not (Test-Path $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -match '^\d+\.\d+$' -and $_.LinkType -eq 'Junction' } |
+        Sort-Object { [version]$_.Name } -Descending | ForEach-Object { $_.Name })
+}
+
+function Install-MariaDb($Entry) {
+    if (Test-NewerInstalled 'mariadb' $Entry.branch $Entry.version) { Initialize-MariaDbData $Entry.branch; return }
+    $dir = Join-Root 'mariadb' $Entry.version
+    if (-not (Test-Path (Join-Path $dir 'bin\mariadbd.exe'))) {
+        $zip = Join-Root 'downloads' (Split-Path $Entry.url -Leaf)
+        Invoke-Download @($Entry.url, $Entry.url2) $zip $Entry.sha256
+        Expand-ZipTo $zip $dir '*'
+    }
+    Set-Junction (Join-Root 'mariadb' $Entry.branch) $dir
+    Initialize-MariaDbData $Entry.branch
+    Write-Ok "MariaDB $($Entry.version)"
+}
+
+function Write-MariaDbIni([string]$Branch) {
+    $c = Get-StackConfig
+    $data = Get-MariaDbDataDir $Branch
+    $custom = Join-Path $data 'my.custom.ini'
+    if (-not (Test-Path $custom)) {
+        Write-TextFile $custom "# Kendi MariaDB ayarlarinizi buraya yazin; phpserver bu dosyaya dokunmaz.`r`n[mysqld]`r`n"
+    }
+    New-Dir (Join-Root 'logs' 'mariadb')
+    $bind = '127.0.0.1'
+    if ($c.listen -eq 'all') { $bind = '0.0.0.0' }
+    $vars = @{
+        ROOT    = (ConvertTo-FwdPath $script:Root)
+        DATADIR = (ConvertTo-FwdPath $data)
+        BASEDIR = (ConvertTo-FwdPath (Join-Root 'mariadb' $Branch))
+        PORT    = $c.ports.db
+        BIND    = $bind
+        BRANCH  = $Branch
+        CUSTOM  = (ConvertTo-FwdPath $custom)
+    }
+    Write-TextFile (Join-Path $data 'my.ini') (Expand-Template (Get-Template 'my.ini.tpl') $vars)
+}
+
+function Initialize-MariaDbData([string]$Branch) {
+    $c = Get-StackConfig
+    $data = Get-MariaDbDataDir $Branch
+    if (-not (Test-Path (Join-Path $data 'mysql'))) {
+        New-Dir (Split-Path $data)
+        $exe = Join-Root 'mariadb' $Branch 'bin' 'mariadb-install-db.exe'
+        if (-not (Test-Path $exe)) { $exe = Join-Root 'mariadb' $Branch 'bin' 'mysql_install_db.exe' }
+        $a = @("--datadir=$data", "--port=$($c.ports.db)")
+        if ($c.dbRootPassword) { $a += "--password=$($c.dbRootPassword)" }
+        $r = Invoke-Native $exe $a
+        if ($r.Code -ne 0) { throw "MariaDB $Branch veri klasoru olusturulamadi:`n$($r.Output)" }
+    }
+    Write-MariaDbIni $Branch
+}
+
+function Get-MariaDbImagePath([string]$Branch) {
+    $exe = Join-Root 'mariadb' $Branch 'bin' 'mariadbd.exe'
+    $ini = Join-Path (Get-MariaDbDataDir $Branch) 'my.ini'
+    '"{0}" "--defaults-file={1}" "{2}"' -f $exe, $ini, $script:DbSvc
+}
+
+function Set-ActiveMariaDb([string]$Branch) {
+    if ((Get-MariaDbBranches) -notcontains $Branch) { throw "MariaDB $Branch kurulu degil. Kurulu olanlar: $((Get-MariaDbBranches) -join ', ')" }
+    $c = Get-StackConfig
+    $wasRunning = (Get-ComponentState 'mariadb') -eq 'calisiyor'
+    if ($wasRunning) { Stop-Component 'mariadb' }
+    $c.mariadbActive = $Branch
+    Save-StackConfig $c
+    Write-MariaDbIni $Branch
+    if ($c.mode -eq 'service') { Register-MariaDbService }
+    if ($wasRunning) { Start-Component 'mariadb'; Invoke-MariaDbUpgrade }
+    Write-Ok "Aktif MariaDB: $Branch"
+}
+
+# ---------------------------------------------------------------- servis / process yonetimi
+
+function Register-ApacheService {
+    Assert-Admin
+    if (Get-Service -Name $script:ApacheSvc -ErrorAction SilentlyContinue) { return }
+    $r = Invoke-Native (Get-HttpdExe) @('-k', 'install', '-n', $script:ApacheSvc, '-f', (Get-HttpdConf))
+    if (-not (Get-Service -Name $script:ApacheSvc -ErrorAction SilentlyContinue)) { throw "Apache servisi kaydedilemedi:`n$($r.Output)" }
+    Set-Service -Name $script:ApacheSvc -DisplayName 'phpserver Apache' -StartupType Automatic
+}
+
+function Register-MariaDbService {
+    Assert-Admin
+    $c = Get-StackConfig
+    $img = Get-MariaDbImagePath $c.mariadbActive
+    $svc = Get-Service -Name $script:DbSvc -ErrorAction SilentlyContinue
+    if ($svc) {
+        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($script:DbSvc)" -Name ImagePath -Value $img
+    } else {
+        New-Service -Name $script:DbSvc -BinaryPathName $img -DisplayName 'phpserver MariaDB' -StartupType Automatic | Out-Null
+    }
+}
+
+function Unregister-Services {
+    Assert-Admin
+    foreach ($n in $script:ApacheSvc, $script:DbSvc) {
+        $s = Get-Service -Name $n -ErrorAction SilentlyContinue
+        if ($s) {
+            if ($s.Status -ne 'Stopped') { Stop-Service -Name $n -Force }
+            $null = Invoke-Native 'sc.exe' @('delete', $n)
+            Write-Ok "$n servisi kaldirildi"
+        }
+    }
+}
+
+function Get-PidFile([string]$Component) { Join-Root 'tmp' "$Component.pid" }
+
+function Get-ComponentProcess([string]$Component) {
+    $f = Get-PidFile $Component
+    if (-not (Test-Path $f)) { return $null }
+    $procId = [int]([IO.File]::ReadAllText($f).Trim())
+    $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($p) { return $p }
+    Remove-Item $f -Force
+    $null
+}
+
+function Get-ComponentState([string]$Component) {
+    $c = Get-StackConfig
+    if ($c.mode -eq 'service') {
+        $name = if ($Component -eq 'apache') { $script:ApacheSvc } else { $script:DbSvc }
+        $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (-not $s) { return 'kayitli degil' }
+        if ($s.Status -eq 'Running') { return 'calisiyor' }
+        return 'durdu'
+    }
+    if (Get-ComponentProcess $Component) { 'calisiyor' } else { 'durdu' }
+}
+
+function Wait-Port([int]$Port, [int]$Seconds = 20) {
+    $end = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $end) {
+        if (Get-PortOwner $Port) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    $false
+}
+
+function Start-Component([string]$Component) {
+    $c = Get-StackConfig
+    if ((Get-ComponentState $Component) -eq 'calisiyor') { Write-Info "$Component zaten calisiyor"; return }
+    if ($Component -eq 'apache') {
+        Test-ApacheConfig | Out-Null
+        foreach ($p in $c.ports.http, $c.ports.https) {
+            if (-not (Test-PortAvailable $p)) { $o = Get-PortOwner $p; throw "Port $p baska bir program tarafindan kullaniliyor: $($o.Name) (PID $($o.Pid))" }
+        }
+    } elseif (-not (Test-PortAvailable $c.ports.db)) {
+        $o = Get-PortOwner $c.ports.db; throw "Port $($c.ports.db) baska bir program tarafindan kullaniliyor: $($o.Name) (PID $($o.Pid))"
+    }
+
+    if ($c.mode -eq 'service') {
+        $name = if ($Component -eq 'apache') { $script:ApacheSvc } else { $script:DbSvc }
+        Start-Service -Name $name
+    } else {
+        if ($Component -eq 'apache') {
+            $p = Start-Process -FilePath (Get-HttpdExe) -ArgumentList @('-f', "`"$(Get-HttpdConf)`"") -WindowStyle Hidden -PassThru
+        } else {
+            $exe = Join-Root 'mariadb' $c.mariadbActive 'bin' 'mariadbd.exe'
+            $ini = Join-Path (Get-MariaDbDataDir $c.mariadbActive) 'my.ini'
+            $p = Start-Process -FilePath $exe -ArgumentList @("`"--defaults-file=$ini`"", '--console') -WindowStyle Hidden -PassThru
+        }
+        [IO.File]::WriteAllText((Get-PidFile $Component), [string]$p.Id)
+    }
+    $port = if ($Component -eq 'apache') { $c.ports.https } else { $c.ports.db }
+    if (-not (Wait-Port $port 30)) { throw "$Component baslatildi ama port $port acilmadi. Loglara bakin: $(Join-Root 'logs')" }
+    Write-Ok "$Component calisiyor"
+}
+
+function Stop-Component([string]$Component) {
+    $c = Get-StackConfig
+    if ($c.mode -eq 'service') {
+        $name = if ($Component -eq 'apache') { $script:ApacheSvc } else { $script:DbSvc }
+        $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($s -and $s.Status -ne 'Stopped') { Stop-Service -Name $name -Force }
+    } else {
+        $p = Get-ComponentProcess $Component
+        if ($p) {
+            if ($Component -eq 'mariadb') {
+                # once duzgun kapatmayi dene
+                $cli = Join-Root 'mariadb' $c.mariadbActive 'bin' 'mariadb-admin.exe'
+                $a = @('-uroot', "--port=$($c.ports.db)", '--protocol=tcp', 'shutdown')
+                if ($c.dbRootPassword) { $a = @("-p$($c.dbRootPassword)") + $a }
+                $null = Invoke-Native $cli $a
+                $p.WaitForExit(15000) | Out-Null
+            }
+            # httpd ana process'i alt process'leri de kapatir
+            Get-Process -Id $p.Id -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-CimInstance Win32_Process -Filter "ParentProcessId=$($_.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Remove-Item (Get-PidFile $Component) -Force -ErrorAction SilentlyContinue
+    }
+    Write-Ok "$Component durduruldu"
+}
+
+# Yapilandirmayi yeniden uretir, test eder ve calisiyorsa Apache'yi yeniden yukler.
+function Update-Apache {
+    Build-ApacheConfig
+    Test-ApacheConfig | Out-Null
+    if ((Get-ComponentState 'apache') -ne 'calisiyor') { return }
+    $c = Get-StackConfig
+    if ($c.mode -eq 'service') {
+        $r = Invoke-Native (Get-HttpdExe) @('-k', 'restart', '-n', $script:ApacheSvc)
+        if ($r.Code -ne 0) { Restart-Service -Name $script:ApacheSvc -Force }
+    } else {
+        Stop-Component 'apache'
+        Start-Component 'apache'
+    }
+    Write-Ok 'Apache yeniden yuklendi'
+}
+
+# Panel icin tum durum (CLI: phpserver json)
+function Get-SitesWithHosts {
+    $hl = @()
+    try { $hl = @(Get-HostsLines) } catch { }   # hosts okunamazsa siteler "izin bekliyor" gorunur, panel calismaya devam eder
+    foreach ($s in @(Get-Sites)) {
+        $s | Add-Member -NotePropertyName hostsOk -NotePropertyValue ([bool](Test-HostsEntry $s.domain $hl)) -Force -PassThru
+    }
+}
+
+function Get-StackState {
+    $c = Get-StackConfig
+    [pscustomobject]@{
+        config  = $c
+        apache  = [pscustomobject]@{
+            state    = (Get-ComponentState 'apache')
+            version  = [string](Get-CurrentVersion 'apache' '')
+            previous = [string](Get-PreviousVersion 'apache' '')
+        }
+        mariadb = [pscustomobject]@{
+            state     = (Get-ComponentState 'mariadb')
+            active    = $c.mariadbActive
+            installed = @(Get-MariaDbBranches | ForEach-Object {
+                    [pscustomobject]@{ branch = $_; version = [string](Get-CurrentVersion 'mariadb' $_); previous = [string](Get-PreviousVersion 'mariadb' $_) } })
+        }
+        php     = @(Get-PhpBranches | ForEach-Object {
+                [pscustomobject]@{
+                    branch        = $_
+                    version       = [string](Get-CurrentVersion 'php' $_)
+                    previous      = [string](Get-PreviousVersion 'php' $_)
+                    default       = ($_ -eq $c.phpDefault)
+                    xdebug        = (Test-XdebugEnabled $_)
+                    xdebugVersion = [string](Get-XdebugVersion $_)
+                } })
+        # Not: [string] sart; PS 5.1 bos sonucu JSON'da null yerine [] yazar
+        sites   = @(Get-SitesWithHosts)
+        hostsPending = [bool](Test-HostsPending)
+        updates = (Get-CachedUpdateInfo)
+    }
+}
+
+# Panel: Gorev Zamanlayici ile SYSTEM olarak, acilista baslar. php -n: bozuk php.ini paneli etkilemez.
+function Register-Panel {
+    Assert-Admin
+    $c = Get-StackConfig
+    $port = 7070
+    if ($c.ports.PSObject.Properties.Name -contains 'panel') { $port = $c.ports.panel }
+    $tokenFile = Join-Root 'config' 'panel.token'
+    if (-not (Test-Path $tokenFile)) {
+        $bytes = New-Object byte[] 32
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        Write-TextFile $tokenFile (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
+    }
+    $php = Join-Root 'php' 'default' 'php.exe'
+    $panel = Join-Root 'panel'
+    $action = New-ScheduledTaskAction -Execute $php -Argument "-n -S 127.0.0.1:$port -t `"$panel`" `"$panel\router.php`"" -WorkingDirectory $panel
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName 'phpserver-panel' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Stop-ScheduledTask -TaskName 'phpserver-panel' -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name='php.exe'" | Where-Object { $_.CommandLine -like "*127.0.0.1:$port*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-ScheduledTask -TaskName 'phpserver-panel'
+
+    Register-HostsProtocol
+
+    $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\phpserver Panel.url'
+    $ico = Join-Root 'phpserver.ico'
+    $iconLines = if (Test-Path $ico) { "IconFile=$ico`r`nIconIndex=0`r`n" } else { '' }
+    Write-TextFile $lnk "[InternetShortcut]`r`nURL=http://127.0.0.1:$port/`r`n$iconLines"
+    if (-not (Wait-Port $port 15)) { throw "Panel baslatilamadi (port $port)" }
+    Write-Ok "Panel: http://127.0.0.1:$port/  (Baslat menusu: phpserver Panel)"
+}
+
+# phpserver:// baglantisi -> bin\phpserver-hosts.ps1 (kullanicinin oturumunda, UAC onayiyla hosts esitler).
+# Baglantidaki hicbir deger betige verilmez: tek ve sabit bir is yapar.
+function Register-HostsProtocol {
+    $k = 'HKLM:\SOFTWARE\Classes\phpserver'
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $script = Join-Root 'bin' 'phpserver-hosts.ps1'
+    New-Item -Path "$k\shell\open\command" -Force | Out-Null
+    Set-Item -Path $k -Value 'URL:phpserver'
+    New-ItemProperty -Path $k -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
+    Set-Item -Path "$k\shell\open\command" -Value "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+}
+
+function Unregister-HostsProtocol {
+    Remove-Item -Path 'HKLM:\SOFTWARE\Classes\phpserver' -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Get-StackStatus {
+    $c = Get-StackConfig
+    [pscustomobject]@{
+        Mode          = $c.mode
+        Apache        = (Get-ComponentState 'apache')
+        ApacheVersion = (Split-Path (Get-JunctionTarget (Join-Root 'apache' 'current')) -Leaf)
+        MariaDb       = (Get-ComponentState 'mariadb')
+        MariaDbActive = $c.mariadbActive
+        PhpDefault    = $c.phpDefault
+        PhpInstalled  = (Get-PhpBranches)
+        Ports         = $c.ports
+        Sites         = @(Get-Sites).Count
+    }
+}
+
+# ---------------------------------------------------------------- surumler / guncel surum kaynaklari
+
+# "2.4.71-261112" -> 2.4.71.261112 ; "8.5.13" -> 8.5.13
+function ConvertTo-VersionKey([string]$Version) {
+    $m = [regex]::Match($Version, '^(\d+(?:\.\d+){0,2})(?:-(\d+))?')
+    if (-not $m.Success) { return [version]'0.0' }
+    $s = $m.Groups[1].Value
+    if ($s -notmatch '\.') { $s += '.0' }
+    if ($m.Groups[2].Success) { if (($s.Split('.')).Count -eq 2) { $s += '.0' }; $s += '.' + $m.Groups[2].Value }
+    [version]$s
+}
+
+$script:UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) phpserver'
+
+function Get-WebText([string]$Url) {
+    Set-TlsProtocols
+    $old = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+    try { $c = (Invoke-WebRequest -Uri $Url -UseBasicParsing -UserAgent $script:UA).Content } finally { $ProgressPreference = $old }
+    if ($c -is [byte[]]) { $c = [Text.Encoding]::UTF8.GetString($c) }
+    [string]$c
+}
+
+function Get-LatestPhp([string[]]$Branches) {
+    $feed = Get-WebText 'https://windows.php.net/downloads/releases/releases.json' | ConvertFrom-Json
+    foreach ($b in $Branches) {
+        $rel = $feed.$b
+        if (-not $rel) { Write-Warn "PHP $b windows.php.net uzerinde yok"; continue }
+        $nts = $rel.PSObject.Properties | Where-Object { $_.Name -match '^nts-.*-x64$' } | Select-Object -First 1
+        if (-not $nts) { continue }
+        [pscustomobject][ordered]@{
+            branch  = $b
+            version = $rel.version
+            url     = "https://windows.php.net/downloads/releases/$($nts.Value.zip.path)"
+            sha256  = $nts.Value.zip.sha256.ToLower()
+        }
+    }
+}
+
+# $Branches bos ise son $Count LTS serisi
+function Get-LatestMariaDb([string[]]$Branches, [int]$Count = 3) {
+    if (-not $Branches) {
+        $all = Get-WebText 'https://downloads.mariadb.org/rest-api/mariadb/' | ConvertFrom-Json
+        $Branches = @($all.major_releases |
+                Where-Object { $_.release_status -eq 'Stable' -and $_.release_support_type -eq 'Long Term Support' } |
+                Sort-Object { [version]$_.release_id } -Descending | Select-Object -First $Count | ForEach-Object { $_.release_id })
+    }
+    foreach ($b in $Branches) {
+        $latest = Get-WebText "https://downloads.mariadb.org/rest-api/mariadb/$b/latest/" | ConvertFrom-Json
+        $rel = $latest.releases.PSObject.Properties | Select-Object -First 1
+        $file = $rel.Value.files | Where-Object { $_.file_name -match '-winx64\.zip$' } | Select-Object -First 1
+        if (-not $file) { Write-Warn "MariaDB $b icin winx64 zip yok"; continue }
+        $v = $rel.Name
+        [pscustomobject][ordered]@{
+            branch  = $b
+            version = $v
+            url     = "https://archive.mariadb.org/mariadb-$v/winx64-packages/$($file.file_name)"
+            url2    = ($file.file_download_url -replace '^http:', 'https:')
+            sha256  = $file.checksum.sha256sum.ToLower()
+        }
+    }
+}
+
+# Apache Lounge SHA256 yayinlamaz; $ComputeSha ile indirilip hesaplanir (manifest icin)
+function Get-LatestApache([switch]$ComputeSha) {
+    $page = Get-WebText 'https://www.apachelounge.com/download/'
+    $m = [regex]::Match($page, 'href="(/download/(VS\d+)/binaries/httpd-([\d.]+-\d+)-Win64-VS\d+\.zip)"', 'IgnoreCase')
+    if (-not $m.Success) { throw 'Apache Lounge sayfasinda Win64 httpd paketi bulunamadi' }
+    $vs = $m.Groups[2].Value
+    $f = [regex]::Match($page, "href=""(/download/$vs/modules/mod_fcgid-([\d.]+)-win64-$vs\.zip)""", 'IgnoreCase')
+    if (-not $f.Success) { throw "mod_fcgid ($vs) bulunamadi" }
+    $a = [pscustomobject][ordered]@{
+        version = $m.Groups[3].Value
+        vs      = $vs
+        url     = 'https://www.apachelounge.com' + $m.Groups[1].Value
+        sha256  = $null
+        fcgid   = [pscustomobject][ordered]@{ version = $f.Groups[2].Value; url = 'https://www.apachelounge.com' + $f.Groups[1].Value; sha256 = $null }
+    }
+    if ($ComputeSha) {
+        $a.sha256 = Get-RemoteSha256 $a.url
+        $a.fcgid.sha256 = Get-RemoteSha256 $a.fcgid.url
+    }
+    $a
+}
+
+function Get-RemoteSha256([string]$Url) {
+    Set-TlsProtocols
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('phpserver_' + [guid]::NewGuid().ToString('N'))
+    $old = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -UserAgent $script:UA
+        Get-FileSha256 $tmp
+    } finally { $ProgressPreference = $old; Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+}
+
+# Bir PHP dali icin en yeni KARARLI Xdebug (alpha/beta/RC alinmaz). Yoksa $null.
+function Get-LatestXdebug([string]$Branch) {
+    $page = Get-WebText 'https://xdebug.org/download'
+    $best = $null
+    foreach ($m in [regex]::Matches($page, "SHA256:&nbsp;([0-9a-f]{64})"" href='(/files/php_xdebug-([0-9.]+)-$([regex]::Escape($Branch))-nts-vs\d+-x86_64\.dll)'")) {
+        $v = $m.Groups[3].Value
+        if (-not $best -or (ConvertTo-VersionKey $v) -gt (ConvertTo-VersionKey $best.version)) {
+            $best = [pscustomobject]@{ version = $v; url = 'https://xdebug.org' + $m.Groups[2].Value; sha256 = $m.Groups[1].Value }
+        }
+    }
+    $best
+}
+
+# ---------------------------------------------------------------- guncelleme / geri alma
+
+# Bir bilesenin kurulu surum klasorleri (yeniden eskiye). Kind: php | mariadb | apache
+function Get-VersionDirs([string]$Kind, [string]$Branch) {
+    $dir = Join-Root $Kind
+    if (-not (Test-Path $dir)) { return @() }
+    $pattern = if ($Kind -eq 'apache') { '^\d+\.\d+\.\d+-\d+$' } else { '^' + [regex]::Escape($Branch) + '\.\d+$' }
+    @(Get-ChildItem -LiteralPath $dir -Directory -Force | Where-Object { $_.LinkType -ne 'Junction' -and $_.Name -match $pattern } |
+        Sort-Object { ConvertTo-VersionKey $_.Name } -Descending | ForEach-Object { $_.Name })
+}
+
+function Get-LinkPath([string]$Kind, [string]$Branch) {
+    if ($Kind -eq 'apache') { Join-Root 'apache' 'current' } else { Join-Root $Kind $Branch }
+}
+
+function Get-CurrentVersion([string]$Kind, [string]$Branch) {
+    $t = Get-JunctionTarget (Get-LinkPath $Kind $Branch)
+    if ($t) { Split-Path $t -Leaf } else { $null }
+}
+
+# Geri donulebilecek surum (mevcuttan eski en yeni klasor)
+function Get-PreviousVersion([string]$Kind, [string]$Branch) {
+    $cur = Get-CurrentVersion $Kind $Branch
+    if (-not $cur) { return $null }
+    $k = ConvertTo-VersionKey $cur
+    Get-VersionDirs $Kind $Branch | Where-Object { (ConvertTo-VersionKey $_) -lt $k } | Select-Object -First 1
+}
+
+function Get-UpdateCachePath { Join-Root 'config' 'updates.json' }
+
+# Internetten guncel surumleri kontrol eder; sonucu config\updates.json'a yazar.
+function Get-UpdateInfo {
+    $items = @()
+    foreach ($e in @(Get-LatestPhp (Get-PhpBranches))) {
+        $cur = Get-CurrentVersion 'php' $e.branch
+        if ((ConvertTo-VersionKey $e.version) -gt (ConvertTo-VersionKey $cur)) {
+            $items += [pscustomobject]@{ kind = 'php'; branch = $e.branch; current = $cur; latest = $e.version; entry = $e }
+        }
+    }
+    foreach ($e in @(Get-LatestMariaDb (Get-MariaDbBranches))) {
+        $cur = Get-CurrentVersion 'mariadb' $e.branch
+        if ((ConvertTo-VersionKey $e.version) -gt (ConvertTo-VersionKey $cur)) {
+            $items += [pscustomobject]@{ kind = 'mariadb'; branch = $e.branch; current = $cur; latest = $e.version; entry = $e }
+        }
+    }
+    $a = Get-LatestApache
+    $cur = Get-CurrentVersion 'apache' ''
+    if ((ConvertTo-VersionKey $a.version) -gt (ConvertTo-VersionKey $cur)) {
+        $items += [pscustomobject]@{ kind = 'apache'; branch = ''; current = $cur; latest = $a.version; entry = $a }
+    }
+    foreach ($b in Get-PhpBranches) {
+        $cur = Get-XdebugVersion $b
+        if (-not $cur) { continue }
+        $x = Get-LatestXdebug $b
+        if ($x -and (ConvertTo-VersionKey $x.version) -gt (ConvertTo-VersionKey $cur)) {
+            $items += [pscustomobject]@{ kind = 'xdebug'; branch = $b; current = $cur; latest = $x.version; entry = $x }
+        }
+    }
+    $info = [pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @($items) }
+    Write-JsonFile (Get-UpdateCachePath) $info
+    $info
+}
+
+function Get-CachedUpdateInfo {
+    $i = Read-JsonFile (Get-UpdateCachePath)
+    if (-not $i) { return [pscustomobject]@{ checked = $null; items = @() } }
+    # kontrolden sonra elle guncellenmis/geri alinmis olanlari ayikla
+    $i.items = @($i.items | Where-Object {
+            $cur = if ($_.kind -eq 'xdebug') { Get-XdebugVersion $_.branch } else { Get-CurrentVersion $_.kind $_.branch }
+            $cur -and (ConvertTo-VersionKey $_.latest) -gt (ConvertTo-VersionKey $cur) })
+    $i
+}
+
+function Install-Updates {
+    $info = Get-UpdateInfo
+    if (-not $info.items.Count) { Write-Ok 'Her sey guncel'; return }
+    $c = Get-StackConfig
+    $restartApache = $false
+    foreach ($it in $info.items) {
+        $label = if ($it.branch) { "$($it.kind) $($it.branch)" } else { $it.kind }
+        Write-Step "$label : $($it.current) -> $($it.latest)"
+        switch ($it.kind) {
+            'php' {
+                Install-Php $it.entry
+                if ($it.branch -eq $c.phpDefault) { Set-CliPhp $it.branch }
+                $restartApache = $true
+            }
+            'xdebug' {
+                Install-XdebugDll $it.branch $it.entry
+                if (Test-XdebugEnabled $it.branch) { Write-XdebugBlock $it.branch }
+                $restartApache = $true
+            }
+            'apache' {
+                $was = (Get-ComponentState 'apache') -eq 'calisiyor'
+                if ($was) { Stop-Component 'apache' }
+                Install-Apache $it.entry
+                if ($was) { Start-Component 'apache' }
+            }
+            'mariadb' {
+                $active = $it.branch -eq $c.mariadbActive
+                $was = $active -and (Get-ComponentState 'mariadb') -eq 'calisiyor'
+                if ($was) { Stop-Component 'mariadb' }
+                Install-MariaDb $it.entry
+                if ($was) { Start-Component 'mariadb'; Invoke-MariaDbUpgrade }
+            }
+        }
+        Remove-OldVersions $it.kind $it.branch
+    }
+    if ($restartApache) { Update-Apache }
+    Write-JsonFile (Get-UpdateCachePath) ([pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @() })
+    Write-Ok 'Guncelleme tamamlandi. Sorun olursa: phpserver update rollback <php|mariadb|apache> [dal]'
+}
+
+# Mevcut + bir onceki surum kalir; daha eskileri (ve indirme onbellekleri) silinir.
+function Remove-OldVersions([string]$Kind, [string]$Branch) {
+    if ($Kind -eq 'xdebug') { return }
+    $keep = @((Get-CurrentVersion $Kind $Branch), (Get-PreviousVersion $Kind $Branch)) | Where-Object { $_ }
+    foreach ($v in Get-VersionDirs $Kind $Branch) {
+        if ($keep -contains $v) { continue }
+        try {
+            Remove-Item -LiteralPath (Join-Root $Kind $v) -Recurse -Force
+            Get-ChildItem (Join-Root 'downloads') -Filter "*$v*" -ErrorAction SilentlyContinue | Remove-Item -Force
+            Write-Info "Eski surum silindi: $Kind $v"
+        } catch { Write-Warn "$Kind $v silinemedi (kullanimda olabilir): $($_.Exception.Message)" }
+    }
+}
+
+function Undo-Update([string]$Kind, [string]$Branch) {
+    if (@('php', 'mariadb', 'apache') -notcontains $Kind) { throw "Bilinmeyen bilesen: $Kind (php | mariadb | apache)" }
+    $c = Get-StackConfig
+    if ($Kind -ne 'apache' -and -not $Branch) { $Branch = if ($Kind -eq 'php') { $c.phpDefault } else { $c.mariadbActive } }
+    $cur = Get-CurrentVersion $Kind $Branch
+    $prev = Get-PreviousVersion $Kind $Branch
+    if (-not $prev) { throw "$Kind $Branch icin geri donulecek eski surum yok (mevcut: $cur)" }
+    $link = Get-LinkPath $Kind $Branch
+    switch ($Kind) {
+        'php' {
+            # guncel php.ini'yi (kullanici ayarlari) eski surume tasi
+            Copy-Item (Join-Root 'php' $cur 'php.ini') (Join-Root 'php' $prev 'php.ini') -Force
+            Set-Junction $link (Join-Root 'php' $prev)
+            if ($Branch -eq $c.phpDefault) { Set-CliPhp $Branch }
+            Update-Apache
+        }
+        'apache' {
+            $was = (Get-ComponentState 'apache') -eq 'calisiyor'
+            if ($was) { Stop-Component 'apache' }
+            Set-Junction $link (Join-Root 'apache' $prev)
+            if ($was) { Start-Component 'apache' }
+        }
+        'mariadb' {
+            $was = $Branch -eq $c.mariadbActive -and (Get-ComponentState 'mariadb') -eq 'calisiyor'
+            if ($was) { Stop-Component 'mariadb' }
+            Set-Junction $link (Join-Root 'mariadb' $prev)
+            if ($was) { Start-Component 'mariadb' }
+        }
+    }
+    Write-Ok "$Kind $Branch : $cur -> $prev (geri alindi)"
+}
+
+function Invoke-MariaDbUpgrade {
+    $c = Get-StackConfig
+    $exe = Join-Root 'mariadb' $c.mariadbActive 'bin' 'mariadb-upgrade.exe'
+    if (-not (Test-Path $exe)) { return }
+    $a = @('-uroot', '--host=127.0.0.1', "--port=$($c.ports.db)")
+    if ($c.dbRootPassword) { $a += "--password=$($c.dbRootPassword)" }
+    $r = Invoke-Native $exe $a
+    if ($r.Code -ne 0) { Write-Warn "mariadb-upgrade uyari verdi: $($r.Output)" } else { Write-Ok 'Sistem tablolari guncellendi (mariadb-upgrade)' }
+}
+
+# ---------------------------------------------------------------- Xdebug
+# DLL'ler php klasorunun DISINDA durur (xdebug\<dal>\<surum>\): PHP yama guncellemelerinden etkilenmez.
+
+$script:XdebugBegin = '; phpserver-xdebug-begin'
+$script:XdebugEnd = '; phpserver-xdebug-end'
+
+function Get-XdebugVersion([string]$Branch) {
+    $d = Join-Root 'xdebug' $Branch
+    if (-not (Test-Path $d)) { return $null }
+    Get-ChildItem -LiteralPath $d -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'php_xdebug.dll') } |
+        Sort-Object { ConvertTo-VersionKey $_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
+}
+
+function Install-XdebugDll([string]$Branch, $Entry) {
+    $dll = Join-Root 'xdebug' $Branch $Entry.version 'php_xdebug.dll'
+    Invoke-Download @($Entry.url) $dll $Entry.sha256
+}
+
+function Test-XdebugEnabled([string]$Branch) {
+    $ini = Join-Root 'php' $Branch 'php.ini'
+    (Test-Path $ini) -and ([IO.File]::ReadAllText($ini).Contains($script:XdebugBegin))
+}
+
+function Remove-XdebugBlock([string]$Text) {
+    $pattern = '(?s)(\r?\n)*' + [regex]::Escape($script:XdebugBegin) + '.*?' + [regex]::Escape($script:XdebugEnd) + '[^\n]*\n?'
+    [regex]::Replace($Text, $pattern, "`r`n")
+}
+
+function Write-XdebugBlock([string]$Branch) {
+    $ini = Join-Root 'php' $Branch 'php.ini'
+    $v = Get-XdebugVersion $Branch
+    $dll = ConvertTo-FwdPath (Join-Root 'xdebug' $Branch $v 'php_xdebug.dll')
+    $block = @(
+        "$($script:XdebugBegin)  (panelden ya da 'phpserver xdebug off $Branch' ile kapatin)",
+        '[xdebug]',
+        "zend_extension=`"$dll`"",
+        'xdebug.mode = debug,develop',
+        'xdebug.start_with_request = yes',
+        'xdebug.client_host = 127.0.0.1',
+        'xdebug.client_port = 9003',
+        '; IDE dinlemiyorken "baglanamadim" uyarilarini gosterme',
+        'xdebug.log_level = 0',
+        $script:XdebugEnd
+    ) -join "`r`n"
+    $text = (Remove-XdebugBlock ([IO.File]::ReadAllText($ini))).TrimEnd()
+    Write-TextFile $ini ($text + "`r`n`r`n" + $block + "`r`n")
+}
+
+function Enable-Xdebug([string]$Branch) {
+    if (-not (Test-PhpInstalled $Branch)) { throw "PHP $Branch kurulu degil" }
+    if (-not (Get-XdebugVersion $Branch)) {
+        $x = Get-LatestXdebug $Branch
+        if (-not $x) { throw "PHP $Branch icin henuz kararli bir Xdebug surumu yayinlanmadi. Yayinlaninca 'phpserver xdebug on $Branch' ile tekrar deneyin." }
+        Install-XdebugDll $Branch $x
+    }
+    $ini = Join-Root 'php' $Branch 'php.ini'
+    $backup = [IO.File]::ReadAllText($ini)
+    Write-XdebugBlock $Branch
+    $r = Invoke-Native (Join-Root 'php' $Branch 'php.exe') @('-c', $ini, '-v')
+    if ($r.Output -notmatch 'with Xdebug') {
+        Write-TextFile $ini $backup
+        throw "Xdebug PHP $Branch ile yuklenemedi, geri alindi:`n$($r.Output)"
+    }
+    Update-Apache
+    Write-Ok "Xdebug acik: PHP $Branch (Xdebug $(Get-XdebugVersion $Branch), port 9003). Kullanmadiginizda kapatin; siteleri yavaslatir."
+}
+
+function Disable-Xdebug([string]$Branch) {
+    $ini = Join-Root 'php' $Branch 'php.ini'
+    if (-not (Test-XdebugEnabled $Branch)) { Write-Info "Xdebug zaten kapali: PHP $Branch"; return }
+    Write-TextFile $ini ((Remove-XdebugBlock ([IO.File]::ReadAllText($ini))).TrimEnd() + "`r`n")
+    Update-Apache
+    Write-Ok "Xdebug kapali: PHP $Branch"
+}
+
+# ---------------------------------------------------------------- hosts
+
+function Get-HostsLines { @([IO.File]::ReadAllLines($script:HostsPath)) }
+
+$script:HostsHelp = 'Antivirus programiniz (Kaspersky, ESET, Avast, McAfee vb.) hosts dosyasini koruyor olabilir: ayarlarindaki "hosts dosyasi korumasi"ni kapatin ya da C:\phpserver icin izin verin, sonra tekrar deneyin.'
+
+function Save-HostsLines([string[]]$Lines) {
+    $text = ($Lines -join "`r`n").TrimEnd() + "`r`n"
+    $fi = New-Object IO.FileInfo $script:HostsPath
+    # "Salt okunur" isaretli hosts dosyasina yonetici/SYSTEM da yazamaz: gecici olarak kaldir, sonra geri koy
+    $wasReadOnly = $fi.Exists -and $fi.IsReadOnly
+    try {
+        if ($wasReadOnly) { $fi.IsReadOnly = $false }
+        for ($i = 0; $i -lt 5; $i++) {
+            try { [IO.File]::WriteAllText($script:HostsPath, $text, [Text.Encoding]::ASCII); break }
+            catch {
+                if ($i -eq 4) {
+                    $e = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+                    throw "hosts dosyasi yazilamadi ($($e.Message)). $script:HostsHelp"
+                }
+                Start-Sleep -Milliseconds 400
+            }
+        }
+    } finally {
+        if ($wasReadOnly) { try { $fi.Refresh(); $fi.IsReadOnly = $true } catch { } }
+    }
+    try { Clear-DnsClientCache } catch { }
+}
+
+# hosts dosyasi yazilabilir mi? Bos donerse sorun yok, yoksa aciklama doner (icerik degistirilmez)
+function Test-HostsWritable {
+    $fi = New-Object IO.FileInfo $script:HostsPath
+    $wasReadOnly = $fi.Exists -and $fi.IsReadOnly
+    try {
+        if ($wasReadOnly) { $fi.IsReadOnly = $false }
+        $s = [IO.File]::Open($script:HostsPath, 'Open', 'ReadWrite', 'ReadWrite'); $s.Close()
+        return ''
+    } catch {
+        return "hosts dosyasina yazilamiyor. $script:HostsHelp"
+    } finally {
+        if ($wasReadOnly) { try { $fi.Refresh(); $fi.IsReadOnly = $true } catch { } }
+    }
+}
+
+function Set-HostsEntry([string]$Domain) {
+    Assert-Admin
+    $lines = @(Get-HostsLines | Where-Object { -not ($_ -match [regex]::Escape($script:HostsMark) -and $_ -match "\s$([regex]::Escape($Domain))(\s|$)") })
+    $lines += "127.0.0.1`t$Domain www.$Domain`t$($script:HostsMark)"
+    Save-HostsLines $lines
+}
+
+function Remove-HostsEntry([string]$Domain) {
+    Assert-Admin
+    $lines = @(Get-HostsLines | Where-Object { -not ($_ -match [regex]::Escape($script:HostsMark) -and $_ -match "\s$([regex]::Escape($Domain))(\s|$)") })
+    Save-HostsLines $lines
+}
+
+function Test-HostsEntry([string]$Domain, [string[]]$Lines) {
+    if ($null -eq $Lines) { $Lines = Get-HostsLines }
+    [bool]($Lines | Where-Object { $_ -notmatch '^\s*#' -and $_ -match "^\s*127\.0\.0\.1\s.*\b$([regex]::Escape($Domain))(\s|$)" })
+}
+
+# hosts yazilamadiginda (antivirus vb.) cikan isaret. Panel bu satiri gorunce kullanicidan
+# yonetici izni ister: phpserver:// -> bin\phpserver-hosts.ps1 (UAC) -> Sync-Hosts
+$script:HostsPendingMark = 'HOSTS_IZIN_GEREKLI'
+function Write-HostsPending {
+    Write-Warn "hosts dosyasina yazilamadi; site adresinin acilmasi icin yonetici izni gerekiyor. Panelde 'Yonetici izni ver' dugmesine basin."
+    Write-Host $script:HostsPendingMark
+}
+
+# hosts'taki phpserver kayitlarini site listesiyle birebir esitler (eksikleri ekler, eskileri siler)
+function Sync-Hosts {
+    Assert-Admin
+    $lines = @(Get-HostsLines | Where-Object { $_ -notmatch [regex]::Escape($script:HostsMark) })
+    $sites = @(Get-Sites)
+    foreach ($s in $sites) { $lines += "127.0.0.1`t$($s.domain) www.$($s.domain)`t$($script:HostsMark)" }
+    Save-HostsLines $lines
+    Write-Ok "hosts guncellendi ($($sites.Count) site)"
+}
+
+# Esitleme gerekiyor mu? (eksik site kaydi ya da silinmis bir sitenin kaydi kalmis)
+function Test-HostsPending {
+    try { $lines = @(Get-HostsLines) } catch { return $true }
+    $sites = @(Get-Sites)
+    foreach ($s in $sites) { if (-not (Test-HostsEntry $s.domain $lines)) { return $true } }
+    $domains = @($sites | ForEach-Object { $_.domain })
+    foreach ($l in ($lines | Where-Object { $_ -match [regex]::Escape($script:HostsMark) })) {
+        $d = ($l.Trim() -split '\s+')[1]
+        if ($domains -notcontains $d) { return $true }
+    }
+    $false
+}
+
+# ---------------------------------------------------------------- siteler
+
+function Get-Sites {
+    $dir = Join-Root 'config' 'sites'
+    if (-not (Test-Path $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Filter '*.json' | Sort-Object Name | ForEach-Object { Read-JsonFile $_.FullName })
+}
+
+function Get-Site([string]$Name) {
+    $f = Join-Root 'config' 'sites' "$Name.json"
+    $s = Read-JsonFile $f
+    if (-not $s) { throw "Site bulunamadi: $Name" }
+    $s
+}
+
+# Gercek DNS'te karsiligi olan alan adlari icin uyari (hosts dosyasini atlar)
+function Test-PublicDomain([string]$Domain) {
+    try {
+        $r = Resolve-DnsName -Name $Domain -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction Stop
+        return [bool]($r | Where-Object { $_.Type -eq 'A' })
+    } catch { return $false }
+}
+
+function Add-Site {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [string]$Path,
+        [string]$Php = 'default',
+        [string]$DocRoot,
+        [switch]$NoHosts
+    )
+    Assert-Admin
+    $c = Get-StackConfig
+    $Name = $Name.ToLower()
+    if ($Name -notmatch '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$') { throw "Gecersiz site adi '$Name'. Kucuk harf, rakam ve tire kullanin." }
+    if (Test-Path (Join-Root 'config' 'sites' "$Name.json")) { throw "$Name zaten var. Degistirmek icin: phpserver site php $Name <surum>" }
+    if ($Php -ne 'default' -and -not (Test-PhpInstalled $Php)) { throw "PHP $Php kurulu degil. Kurulu olanlar: $((Get-PhpBranches) -join ', ')" }
+
+    $domain = "$Name.$($c.tld)"
+    if (-not $Path) { $Path = Join-Path $c.sitesRoot $Name }
+    $Path = [IO.Path]::GetFullPath($Path)
+    if (-not (Test-Path $Path)) {
+        New-Dir $Path
+        Write-TextFile (Join-Path $Path 'index.php') "<?php`r`necho '<h1>$domain calisiyor</h1><p>PHP ' . PHP_VERSION . '</p>';`r`n"
+        Write-Info "Klasor olusturuldu: $Path"
+    }
+    if ($DocRoot) {
+        $docroot = if ([IO.Path]::IsPathRooted($DocRoot)) { $DocRoot } else { Join-Path $Path $DocRoot }
+    } elseif (Test-Path (Join-Path $Path 'public\index.php')) {
+        $docroot = Join-Path $Path 'public'
+        Write-Info 'public\ klasoru bulundu, belge koku olarak kullaniliyor'
+    } else { $docroot = $Path }
+    if (-not (Test-Path $docroot)) { throw "Belge koku bulunamadi: $docroot" }
+
+    if (Test-PublicDomain $domain) {
+        Write-Warn "$domain internette gercek bir site olarak kayitli. Bu bilgisayarda gercek siteye erisemezsiniz."
+    }
+
+
+    New-Cert $domain @($domain, "www.$domain")
+    $site = [ordered]@{
+        name    = $Name
+        domain  = $domain
+        path    = $Path
+        docroot = [IO.Path]::GetFullPath($docroot)
+        php     = $Php
+        created = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    }
+    # yarida kalirsa her seyi geri al: tekrar "site add" denenebilsin
+    try {
+        Write-JsonFile (Join-Root 'config' 'sites' "$Name.json") $site
+        Update-Apache
+    } catch {
+        $err = $_
+        Remove-Item (Join-Root 'config' 'sites' "$Name.json") -Force -ErrorAction SilentlyContinue
+        foreach ($f in "$domain.pem", "$domain-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
+        try { Build-ApacheConfig } catch { }
+        throw $err
+    }
+    Write-Ok "https://$domain$(Get-HttpsSuffix $c)  ->  $($site.docroot)"
+    # hosts en sonda: yazilamazsa (antivirus vb.) site yine hazir, sadece yonetici izni beklenir
+    if (-not $NoHosts) {
+        try { Set-HostsEntry $domain } catch { Write-HostsPending }
+    }
+}
+
+function Remove-Site([string]$Name) {
+    Assert-Admin
+    $s = Get-Site $Name
+    Remove-Item (Join-Root 'config' 'sites' "$Name.json") -Force
+    foreach ($f in "$($s.domain).pem", "$($s.domain)-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
+    Update-Apache
+    Write-Ok "$($s.domain) kaldirildi (proje dosyalarina dokunulmadi: $($s.path))"
+    try { Remove-HostsEntry $s.domain } catch { Write-HostsPending }
+}
+
+# Alan adi uzantisini degistirir (ornek dev -> local): tum siteler yeni adla, yeni sertifika ve hosts kaydiyla
+function Set-Tld([string]$Tld) {
+    Assert-Admin
+    $Tld = $Tld.ToLower().TrimStart('.')
+    if ($Tld -notmatch '^[a-z][a-z0-9-]{1,30}$') { throw "Gecersiz uzanti '$Tld'. Ornek: local, test" }
+    $c = Get-StackConfig
+    $c.tld = $Tld
+    Save-StackConfig $c
+    foreach ($s in @(Get-Sites)) {
+        $old = $s.domain
+        $new = "$($s.name).$Tld"
+        if ($old -eq $new) { continue }
+        New-Cert $new @($new, "www.$new")
+        foreach ($f in "$old.pem", "$old-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
+        $s.domain = $new
+        Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
+        Write-Ok "$old -> $new"
+    }
+    Update-Apache
+    try { Sync-Hosts } catch { Write-HostsPending }
+    Write-Ok "Alan adi uzantisi: .$Tld"
+}
+
+function Set-SitePhp([string]$Name, [string]$Branch) {
+    if ($Branch -ne 'default' -and -not (Test-PhpInstalled $Branch)) { throw "PHP $Branch kurulu degil. Kurulu olanlar: $((Get-PhpBranches) -join ', ')" }
+    $s = Get-Site $Name
+    $s.php = $Branch
+    Write-JsonFile (Join-Root 'config' 'sites' "$Name.json") $s
+    Update-Apache
+    Write-Ok "$($s.domain) -> PHP $Branch"
+}
+
+# ---------------------------------------------------------------- doktor
+
+function Invoke-Doctor {
+    $c = Get-StackConfig
+    $problems = 0
+    Write-Step 'Sistem'
+    $vc = Get-VcRedistVersion
+    if ($vc -and $vc -ge [version]'14.50') { Write-Ok "VC++ runtime $vc" } else { Write-Warn "VC++ runtime eski/eksik ($vc)"; $problems++ }
+    if (Test-Admin) { Write-Ok 'Yonetici yetkisi var' } else { Write-Warn 'Yonetici yetkisi yok (site ekleme/hosts icin gerekli)' }
+
+    $h = Test-HostsWritable
+    if ($h) { Write-Warn $h; $problems++ } else { Write-Ok 'hosts dosyasi yazilabilir' }
+
+    Write-Step 'Portlar'
+    foreach ($p in $c.ports.http, $c.ports.https, $c.ports.db) {
+        $o = Get-PortOwner $p
+        if (-not $o) { Write-Info "$p bos" }
+        elseif (Test-PortAvailable $p) { Write-Ok "$p phpserver ($($o.Name))" }
+        else { Write-Warn "$p baska program kullaniyor: $($o.Name) PID $($o.Pid) $($o.Path)"; $problems++ }
+    }
+
+    Write-Step 'Apache'
+    try { Test-ApacheConfig | Out-Null; Write-Ok 'Yapilandirma gecerli (httpd -t)' } catch { Write-Warn $_.Exception.Message; $problems++ }
+
+    Write-Step 'PHP'
+    foreach ($b in Get-PhpBranches) {
+        $r = Invoke-Native (Join-Root 'php' $b 'php.exe') @('-c', (Join-Root 'php' $b 'php.ini'), '-r', 'echo PHP_VERSION;')
+        if ($r.Code -eq 0 -and $r.Output -notmatch 'Warning|Unable') { Write-Ok "PHP $b -> $($r.Output)" }
+        else { Write-Warn "PHP $b sorunlu:`n$($r.Output)"; $problems++ }
+    }
+
+    Write-Step 'Siteler'
+    foreach ($s in Get-Sites) {
+        $issues = @()
+        if (-not (Test-Path $s.docroot)) { $issues += 'belge koku yok' }
+        if (-not (Test-HostsEntry $s.domain)) { $issues += 'hosts kaydi yok' }
+        $pem = Join-Root 'ssl' "$($s.domain).pem"
+        if (-not (Test-Path $pem)) { $issues += 'sertifika yok' }
+        else {
+            $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $pem
+            if ($cert.NotAfter -lt (Get-Date).AddDays(30)) { $issues += "sertifika $($cert.NotAfter.ToString('yyyy-MM-dd')) tarihinde bitiyor" }
+        }
+        $ht = Join-Path $s.docroot '.htaccess'
+        if ((Test-Path $ht) -and (Select-String -LiteralPath $ht -Pattern '^\s*php_(value|flag|admin_value|admin_flag)\b' -Quiet)) {
+            $issues += '.htaccess icinde php_value/php_flag var (mod_php olmadan 500 hatasi verir; .user.ini dosyasina tasiyin)'
+        }
+        if ($issues.Count) { Write-Warn "$($s.domain): $($issues -join '; ')"; $problems++ } else { Write-Ok $s.domain }
+    }
+    Write-Host ''
+    if ($problems) { Write-Host "$problems sorun bulundu." -ForegroundColor Yellow } else { Write-Host 'Her sey yolunda.' -ForegroundColor Green }
+}
+
+Export-ModuleMember -Function *

@@ -1,0 +1,155 @@
+# phpserver
+
+XAMPP/WAMP yerine kullandığımız yerel PHP geliştirme ortamı.
+
+| Bileşen | Sürüm |
+|---|---|
+| Apache | 2.4 (Apache Lounge, mod_fcgid) |
+| PHP | 8.6, 8.5 (varsayılan), 8.4 |
+| MariaDB | 12.3, 11.8 (varsayılan), 11.4 |
+| SSL | mkcert ile her siteye geçerli sertifika |
+
+Siteler `https://<ad>.local` adresinde açılır.
+
+## Kurulum
+
+1. XAMPP, WAMP veya Laragon açıksa kapatın.
+2. [Son sürümü indirin](https://github.com/elfesyaesen/phpserver/releases/latest) ve `phpserver-setup-<tarih>.exe` dosyasına çift tıklayın.
+3. Windows "Bu uygulamanın cihazınızda değişiklik yapmasına izin vermek istiyor musunuz?" diye sorarsa **Evet** deyin.
+4. **İleri → Kur** düğmelerine basın ve 1-3 dakika bekleyin.
+5. **Son** düğmesine basın. Panel tarayıcıda açılır.
+
+Masaüstünde **phpserver Panel** kısayolu oluşur. Her şey `C:\phpserver` altına kurulur. Kurulumu tekrar çalıştırmak güvenlidir: veritabanları, siteler ve ayarlar korunur.
+
+**"Windows bilgisayarınızı korudu" mavi ekranı çıkarsa:** **Ek bilgi** yazısına, ardından **Yine de çalıştır** düğmesine tıklayın. Kurulum dosyası dijital olarak imzalanmadığı için Windows bu uyarıyı gösteriyor.
+
+**Site eklerken "Yönetici izni gerekiyor" penceresi çıkarsa:** Antivirüs programınız arka planda hosts dosyasının değiştirilmesine izin vermiyor demektir. **Yönetici izni ver** düğmesine basın; tarayıcı sorarsa **Aç**, Windows sorarsa **Evet**, antivirüs sorarsa **İzin ver** deyin. Bu bir kez yapılır; panel gerisini kendisi tamamlar.
+
+**"Portları başka bir program kullanıyor" uyarısı çıkarsa:** Pencerede yazan programı kapatıp **Yeniden Dene** deyin.
+
+### Kaldırma
+
+**Ayarlar → Uygulamalar → phpserver → Kaldır.** Kaldırırken veritabanlarının da silinip silinmeyeceği sorulur. **Hayır** derseniz veritabanları ve ayarlar kalır; tekrar kurduğunuzda geri gelir.
+
+### Komut satırıyla kurulum (ileri düzey)
+
+Zip paketinden: yönetici PowerShell'de `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Farklı portlar için: `-HttpPort 8080 -HttpsPort 8443 -DbPort 3307`.
+
+## Panel
+
+**Başlat menüsü → phpserver Panel** ya da `phpserver panel` → http://127.0.0.1:7070
+
+Panelden yapabilecekleriniz:
+
+- Varsayılan PHP sürümünü tek tıkla değiştirme
+- Her site için ayrı PHP sürümü seçme
+- Site ekleme ve silme
+- MariaDB sürümü değiştirme
+- php.ini düzenleme
+- Xdebug açma/kapama
+- Güncelleme ve geri alma
+- Logları görme
+- Sorun tespiti
+
+## Komut satırı
+
+```text
+phpserver site add projem                       → https://projem.local  (C:\public_html\projem)
+phpserver site add api -path D:\isler\api -php 8.4
+phpserver site php projem 8.6                   siteye özel PHP
+phpserver site php projem default               varsayılana dön
+phpserver site list | remove <ad>
+
+phpserver php use 8.4                           varsayılan PHP
+phpserver php list | ini [8.5]
+
+phpserver db use 12.3                           aktif MariaDB
+phpserver db list | shell
+
+phpserver xdebug on 8.5 | off 8.5 | status
+
+phpserver update check                          yeni sürüm var mı?
+phpserver update                                yeni sürümleri kur
+phpserver update rollback php 8.5               önceki sürüme dön (mariadb 11.8 / apache)
+phpserver versions                              kurulu sürümler ve yedekler
+
+phpserver hosts sync                            hosts kayıtlarını site listesiyle eşitle (yönetici)
+phpserver tld local                             alan adı uzantısını değiştir
+
+phpserver status | start | stop | restart [apache|mariadb]
+phpserver doctor                                sorun tespiti
+```
+
+Projede `public\index.php` varsa (Laravel, Symfony vb.) belge kökü otomatik olarak `public` seçilir.
+
+## Güncelleme
+
+PHP ve MariaDB yaklaşık ayda bir küçük güncelleme yayınlar (ör. 8.5.13 → 8.5.14). Bunları kurmak için:
+
+1. Panelde **Güncellemeler → Kontrol et** düğmesine basın.
+2. Yeni sürüm varsa **Güncelle** düğmesine basın.
+
+Komut satırından da yapabilirsiniz: `phpserver update`.
+
+- **Eski sürüm silinmez, yedek olarak kalır.** Sorun çıkarsa panelde **Geri al** satırından ya da `phpserver update rollback php 8.5` ile tek adımda önceki sürüme dönebilirsiniz.
+- php.ini ayarlarınız ve veritabanlarınız güncellemede de geri almada da korunur.
+- Her bileşen için en fazla iki sürüm (güncel + bir önceki) saklanır; daha eskileri otomatik silinir.
+- Güncelleme sadece aynı dal içinde yapılır (8.5.x → 8.5.y). Yeni bir ana sürüm (ör. PHP 8.7) yeni paketle gelir.
+
+## Xdebug (adım adım hata ayıklama)
+
+1. Panelde **Xdebug** satırında, sitenin kullandığı PHP sürümünün düğmesine basıp açın.
+2. PhpStorm'da **Start Listening for PHP Debug Connections** (telefon simgesi) seçeneğini açın. VS Code'da PHP Debug eklentisiyle **Listen for Xdebug** başlatın. Port **9003**.
+3. Kodda bir satıra durma noktası koyun ve sayfayı yenileyin.
+
+Notlar:
+
+- **İşiniz bitince kapatın.** Xdebug açıkken her istek yavaşlar (IDE dinlemiyorken bile yaklaşık 0,2 sn).
+- **PHP 8.6 için henüz kararlı bir Xdebug sürümü yayınlanmadı.** Yayınlandığında aynı düğme çalışır.
+- Xdebug sürümleri de `phpserver update` ile güncellenir.
+
+## Bilmeniz gerekenler
+
+- **Veritabanı:** `127.0.0.1:3306`, kullanıcı `root`, şifre boş. Sadece bu bilgisayardan erişilebilir.
+- **MariaDB sürümleri birbirinden ayrıdır.** Her sürümün veritabanları ayrı klasörde (`C:\phpserver\data\mariadb\<sürüm>`) tutulur. Sürüm değiştirince o sürümün veritabanlarını görürsünüz. Taşımak için dump alıp yeni sürüme import edin.
+- **`.htaccess` içindeki `php_value` / `php_flag` satırları çalışmaz** (500 hatası verir). PHP, mod_php değil FastCGI ile çalışıyor. Bu ayarları proje kökünde bir `.user.ini` dosyasına taşıyın:
+
+  ```ini
+  upload_max_filesize = 64M
+  ```
+
+  `phpserver doctor` bu durumu tespit eder.
+- **Alan adı uzantısı `.local`.** Her site için hosts kaydı ve geçerli SSL sertifikası otomatik oluşturulur; `http://` adresleri `https://`'e yönlendirilir. Uzantıyı değiştirmek için `phpserver tld test` (tüm siteler yeni adla, yeni sertifikayla güncellenir).
+- **Ayarlar:** php.ini dosyaları `C:\phpserver\php\<sürüm>\php.ini` yolundadır ve aynı dalın yama güncellemelerinde korunur. MariaDB için kendi ayarlarınızı `C:\phpserver\data\mariadb\<sürüm>\my.custom.ini` dosyasına yazın.
+- **`curl.exe` uyarısı:** Windows'un `curl.exe` aracı yerel sertifikalarda iptal kontrolü hatası verir; `--ssl-no-revoke` ekleyin. Tarayıcılar ve PHP'nin curl'ü etkilenmez.
+- **Loglar:** `C:\phpserver\logs`
+
+## Lisans
+
+[MIT](LICENSE)
+
+## Paketi hazırlayanlar için
+
+```powershell
+tools\refresh-manifest.ps1           # resmi kaynaklardan güncel sürümleri manifest'e yazar
+tools\build-package.ps1 -Installer   # dist\phpserver-setup-<tarih>.exe (Inno Setup 6 gerekir)
+tools\build-package.ps1 -Offline     # dist\phpserver-<tarih>-offline.zip (komut satırı kurulumu için)
+```
+
+Inno Setup: `winget install JRSoftware.InnoSetup`. Kurulum sihirbazının kaynağı: `installer\phpserver.iss`.
+
+Komut satırından kaldırma: `uninstall.ps1` (sadece sistem kayıtları), `-RemoveBinaries` (veriler kalır), `-RemoveData` (her şey).
+
+Klasör yapısı:
+
+```text
+C:\phpserver\
+  apache\<sürüm>\  apache\current → aktif sürüm
+  php\<8.5.13>\    php\8.5 → dalın aktif yaması    php\default → varsayılan
+  mariadb\<sürüm>\ mariadb\11.8 → ...
+  xdebug\<dal>\<sürüm>\php_xdebug.dll
+  data\mariadb\<dal>\     veritabanları
+  config\stack.json       genel ayarlar
+  config\sites\*.json     site tanımları
+  generated\apache\       üretilen Apache config (elle düzenlemeyin)
+```

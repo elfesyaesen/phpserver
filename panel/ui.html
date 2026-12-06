@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phpserver</title>
+<style>
+:root {
+  --bg: #f4f5f7; --surface: #ffffff; --surface-2: #f8f9fb; --text: #1b1f24; --muted: #6b7480; --line: #e4e7eb;
+  --side: #111318; --side-text: #c9ced6; --side-muted: #7d8590; --side-hover: #1c1f26; --side-active: #252a33;
+  --accent: #5b5bd6; --accent-hover: #4a4ac4; --accent-soft: #ededfc;
+  --ok: #18a058; --ok-soft: #e7f6ee; --bad: #d03a3a; --bad-soft: #fcebeb; --warn: #c27c0e; --warn-soft: #fdf3e1;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --surface: #171a20; --surface-2: #1d2128; --text: #e7e9ec; --muted: #8b939e; --line: #2a2f37;
+    --side: #0b0c0f; --side-hover: #16181d; --side-active: #1e2128;
+    --accent: #8484f0; --accent-hover: #9797f5; --accent-soft: #23243f;
+    --ok: #3cc47c; --ok-soft: #15291f; --bad: #f06464; --bad-soft: #321a1c; --warn: #e3a53b; --warn-soft: #2f2615;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+svg { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: "Cascadia Code", Consolas, monospace; }
+
+/* ---------- yerlesim ---------- */
+.app { display: grid; grid-template-columns: 248px 1fr; min-height: 100vh; }
+.sidebar { background: var(--side); color: var(--side-text); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; padding: 18px 12px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 22px; font-size: 18px; color: #fff; letter-spacing: -.2px; }
+.brand .logo { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #6d6df2, #4848c8); display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #fff; }
+.brand b { color: #9d9dff; font-weight: 600; }
+nav { display: flex; flex-direction: column; gap: 2px; }
+nav .sec { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--side-muted); padding: 14px 12px 6px; }
+nav a { display: flex; align-items: center; gap: 11px; padding: 9px 12px; border-radius: 8px; color: var(--side-text); text-decoration: none; font-size: 14px; }
+nav a:hover { background: var(--side-hover); text-decoration: none; }
+nav a.active { background: var(--side-active); color: #fff; }
+nav a.active svg { color: #9d9dff; }
+nav a .count { margin-left: auto; font-size: 12px; color: var(--side-muted); }
+nav a .badge { margin-left: auto; font-size: 11px; background: var(--accent); color: #fff; border-radius: 999px; padding: 1px 7px; font-weight: 600; }
+.side-foot { margin-top: auto; border-top: 1px solid #22262e; padding: 14px 6px 0; display: grid; gap: 8px; }
+.svc { display: flex; align-items: center; gap: 9px; font-size: 13px; padding: 0 6px; }
+.svc small { margin-left: auto; color: var(--side-muted); }
+.side-foot .btn { background: transparent; color: var(--side-text); border-color: #2c313a; margin-top: 4px; }
+.side-foot .btn:hover { background: var(--side-hover); }
+
+main { min-width: 0; }
+.topbar { display: flex; align-items: center; gap: 16px; padding: 22px 36px 18px; }
+.topbar h1 { font-size: 22px; margin: 0; letter-spacing: -.3px; font-weight: 600; }
+.topbar p { margin: 2px 0 0; color: var(--muted); }
+.topbar .actions { margin-left: auto; display: flex; gap: 8px; }
+.view { display: none; padding: 0 36px 40px; }
+.view.active { display: block; animation: fade .15s ease; }
+@keyframes fade { from { opacity: .4; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+/* ---------- bilesenler ---------- */
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.view > .card + .card, .view > .grid + .card, .view > .card + .grid { margin-top: 18px; }
+.card-h { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.card-h h2 { font-size: 15px; margin: 0; font-weight: 600; }
+.card-h p { margin: 0; color: var(--muted); font-size: 13px; }
+.card-h .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.card-b { padding: 18px 20px; }
+.grid { display: grid; gap: 18px; }
+.grid.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 18px; }
+.grid.two { grid-template-columns: 1.4fr 1fr; align-items: start; }
+
+.stat { padding: 18px 20px; display: flex; flex-direction: column; gap: 6px; }
+.stat .label { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.stat .value { font-size: 26px; font-weight: 600; letter-spacing: -.5px; line-height: 1.2; }
+.stat .meta { color: var(--muted); font-size: 12.5px; display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.stat .meta .btn { margin-left: auto; }
+
+.btn { display: inline-flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s; }
+.btn:hover { background: var(--surface-2); border-color: color-mix(in srgb, var(--line), var(--text) 18%); }
+.btn svg { width: 16px; height: 16px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.danger { color: var(--bad); }
+.btn.danger:hover { background: var(--bad-soft); border-color: var(--bad); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.ghost:hover { background: var(--surface-2); }
+.btn.sm { padding: 4px 9px; font-size: 12.5px; }
+.btn.icon { padding: 6px; }
+.btn.block { width: 100%; justify-content: center; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+.dot.off { background: var(--bad); }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.pill.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+.pill.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
+.seg button { text-align: left; padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; font: inherit; transition: border-color .12s, background .12s; }
+.seg button:hover:not(.active) { border-color: color-mix(in srgb, var(--line), var(--text) 25%); }
+.seg button b { display: block; font-size: 19px; font-weight: 600; letter-spacing: -.3px; }
+.seg button small { color: var(--muted); }
+.seg button.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); cursor: default; }
+.seg button.active small { color: var(--accent); }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 12px 20px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; background: var(--surface-2); padding-top: 9px; padding-bottom: 9px; }
+td .sub { display: block; color: var(--muted); font-size: 12px; word-break: break-all; }
+td.actions { text-align: right; white-space: nowrap; }
+tbody tr:hover { background: var(--surface-2); }
+.site-name { font-weight: 600; color: var(--text); }
+
+select, input[type=text], input[type=search] { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; outline: none; }
+select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field { display: grid; gap: 6px; }
+.field label { font-size: 13px; font-weight: 600; }
+.field .hint { font-size: 12px; color: var(--muted); }
+.form { display: grid; gap: 16px; }
+.form .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.input-suffix { display: flex; align-items: stretch; }
+.input-suffix input { flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.input-suffix span { display: grid; place-items: center; padding: 0 12px; border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; background: var(--surface-2); color: var(--muted); }
+
+.switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch .track { width: 38px; height: 22px; border-radius: 999px; background: color-mix(in srgb, var(--line), var(--text) 15%); position: relative; transition: background .15s; }
+.switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.switch input:checked + .track { background: var(--ok); }
+.switch input:checked + .track::after { transform: translateX(16px); }
+.switch input:disabled + .track { opacity: .5; }
+
+.list-row { display: flex; align-items: center; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.list-row:last-child { border-bottom: 0; }
+.ver { min-width: 92px; }
+.ver b { display: block; font-size: 20px; font-weight: 600; letter-spacing: -.3px; line-height: 1.2; }
+.ver small { color: var(--muted); }
+.list-row .grow { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
+.list-row .end { display: flex; gap: 8px; align-items: center; }
+
+.kv { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px 12px; align-items: center; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: "Cascadia Code", Consolas, monospace; }
+
+.banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--radius); background: var(--accent-soft); color: var(--text); margin-bottom: 18px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.banner svg { color: var(--accent); }
+.banner .btn { margin-left: auto; }
+
+.empty { text-align: center; padding: 44px 20px; color: var(--muted); }
+.empty svg { width: 36px; height: 36px; color: var(--line); stroke-width: 1.4; margin-bottom: 8px; }
+.empty h3 { color: var(--text); margin: 0 0 4px; font-size: 15px; }
+.empty p { margin: 0 0 14px; }
+
+.quick-sites a { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--line); color: var(--text); }
+.quick-sites a:last-child { border-bottom: 0; }
+.quick-sites a:hover { background: var(--surface-2); text-decoration: none; }
+.quick-sites a .pill { margin-left: auto; }
+
+.out { margin: 0; padding: 14px 16px; background: var(--surface-2); border-radius: 8px; max-height: 420px; overflow: auto; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; border: 1px solid var(--line); }
+.out .ok { color: var(--ok); } .out .warn { color: var(--warn); } .out .step { color: var(--accent); font-weight: 600; } .out .err { color: var(--bad); }
+.log-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.svc-row { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.svc-row:last-child { border-bottom: 0; }
+.svc-row .name { font-weight: 600; min-width: 90px; }
+.svc-row .end { margin-left: auto; display: flex; gap: 6px; }
+
+dialog { width: min(560px, 94vw); border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); padding: 0; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+dialog.wide { width: min(980px, 95vw); }
+dialog::backdrop { background: rgba(10,12,16,.45); backdrop-filter: blur(2px); }
+.dlg-h { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.dlg-h h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.dlg-h .sub { color: var(--muted); font-size: 12.5px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-h .btn { margin-left: auto; }
+.dlg-b { padding: 20px; }
+.dlg-f { display: flex; gap: 8px; justify-content: flex-end; padding: 0 20px 18px; }
+dialog textarea, dialog pre.viewer { width: 100%; height: 62vh; margin: 0; padding: 12px 14px; font: 12.5px/1.55 "Cascadia Code", Consolas, monospace; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; resize: vertical; white-space: pre; overflow: auto; outline: none; }
+
+.toasts { position: fixed; right: 22px; bottom: 22px; display: grid; gap: 8px; z-index: 50; }
+.toast { display: flex; align-items: center; gap: 10px; min-width: 260px; max-width: 420px; padding: 11px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.15); animation: slide .18s ease; }
+.toast.ok svg { color: var(--ok); } .toast.err svg { color: var(--bad); } .toast.info svg { color: var(--accent); }
+@keyframes slide { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+.busy { position: fixed; inset: 0; z-index: 40; display: none; place-items: center; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(1px); }
+.busy.show { display: grid; }
+.busy .box { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.15); }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 1100px) { .grid.stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid.two { grid-template-columns: 1fr; } }
+@media (max-width: 820px) {
+  .app { grid-template-columns: 64px 1fr; }
+  .brand span, nav a span, nav .sec, nav a .count, .svc, .side-foot .btn span { display: none; }
+  nav a { justify-content: center; } .brand { justify-content: center; padding: 4px 0 22px; }
+  .topbar, .view { padding-left: 18px; padding-right: 18px; }
+  .grid.stats { grid-template-columns: 1fr; } .form .row2 { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+
+<!-- ikonlar -->
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m14 4-4 16"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 12v8M3 13h4M17 13h4M5 7l3 2M19 7l-3 2M5 19l2.5-1.5M19 19l-2.5-1.5M9 5.5a3 3 0 0 1 6 0"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo">ps</div><span><b>php</b>server</span></div>
+    <nav id="nav">
+      <a href="#overview" data-view="overview"><svg><use href="#i-home"/></svg><span>Genel Bakış</span></a>
+      <a href="#sites" data-view="sites"><svg><use href="#i-globe"/></svg><span>Siteler</span><span class="count" id="nav-sites"></span></a>
+      <div class="sec">Ortam</div>
+      <a href="#php" data-view="php"><svg><use href="#i-code"/></svg><span>PHP</span></a>
+      <a href="#mariadb" data-view="mariadb"><svg><use href="#i-db"/></svg><span>MariaDB</span></a>
+      <div class="sec">Bakım</div>
+      <a href="#updates" data-view="updates"><svg><use href="#i-refresh"/></svg><span>Güncellemeler</span><span class="badge" id="nav-upd" hidden></span></a>
+      <a href="#tools" data-view="tools"><svg><use href="#i-tool"/></svg><span>Araçlar ve Loglar</span></a>
+    </nav>
+    <div class="side-foot">
+      <div class="svc"><span class="dot" id="sdot-apache"></span>Apache<small id="sver-apache"></small></div>
+      <div class="svc"><span class="dot" id="sdot-mariadb"></span>MariaDB<small id="sver-mariadb"></small></div>
+      <button class="btn block" data-svc="restart" data-target="all" title="Apache ve MariaDB'yi yeniden başlat"><svg><use href="#i-refresh"/></svg><span>Yeniden başlat</span></button>
+    </div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div><h1 id="title"></h1><p id="subtitle"></p></div>
+      <div class="actions" id="actions"></div>
+    </header>
+
+    <section class="view" id="view-overview"></section>
+    <section class="view" id="view-sites"></section>
+    <section class="view" id="view-php"></section>
+    <section class="view" id="view-mariadb"></section>
+    <section class="view" id="view-updates"></section>
+    <section class="view" id="view-tools"></section>
+  </main>
+</div>
+
+<dialog id="dlg"></dialog>
+<div class="toasts" id="toasts"></div>
+<div class="busy" id="busy"><div class="box"><div class="spinner"></div><span id="busy-msg">İşleniyor…</span></div></div>
+
+<script>
+'use strict';
+const TOKEN = '{{TOKEN}}';
+let S = null;              // son durum
+let doctorOut = null;      // son doktor ciktisi
+let siteFilter = '';
+let busyNow = false;
+
+// ---------------------------------------------------------- yardimcilar
+const q = (s, r = document) => r.querySelector(s);
+const qa = (s, r = document) => [...r.querySelectorAll(s)];
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'selected') e[k] = !!v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+// replaceChildren null/false degerleri 'null' metni olarak ekler; once ayikla
+function setKids(node, ...kids) { node.replaceChildren(...kids.flat().filter(k => k != null && k !== false)); }
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(ns, 'svg'), u = document.createElementNS(ns, 'use');
+  u.setAttribute('href', '#i-' + name); s.append(u); return s;
+}
+const btn = (label, opts = {}, ic = null) => el('button', { class: 'btn ' + (opts.cls || ''), title: opts.title, onclick: opts.onclick, disabled: opts.disabled }, ic ? icon(ic) : null, label);
+const pill = (text, cls = '') => el('span', { class: 'pill ' + cls }, text);
+
+async function api(action, data = {}) {
+  const r = await fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Phpserver-Token': TOKEN }, body: JSON.stringify({ action, ...data }) });
+  return r.json();
+}
+
+function toast(msg, type = 'ok') {
+  const t = el('div', { class: 'toast ' + type }, icon(type === 'ok' ? 'check' : type === 'err' ? 'alert' : 'info'), el('span', {}, msg));
+  q('#toasts').append(t);
+  setTimeout(() => t.remove(), type === 'err' ? 6000 : 3200);
+}
+function busy(on, msg = 'İşleniyor…') { busyNow = on; q('#busy-msg').textContent = msg; q('#busy').classList.toggle('show', on); }
+
+function colorize(text) {
+  const pre = el('pre', { class: 'out' });
+  for (const line of String(text || '').split('\n')) {
+    let cls = '';
+    if (/\[OK\]/.test(line)) cls = 'ok';
+    else if (/\[UYARI\]|sorun bulundu/.test(line)) cls = 'warn';
+    else if (/^==>/.test(line)) cls = 'step';
+    else if (/HATA|hatali|Failed|failed/.test(line)) cls = 'err';
+    pre.append(el('span', { class: cls }, line + '\n'));
+  }
+  return pre;
+}
+
+// Islem calistir: basarida toast, hatada ayrintili pencere
+async function run(action, data, { ok, msg } = {}) {
+  busy(true, msg);
+  let r;
+  try { r = await api(action, data); }
+  catch (e) { r = { ok: false, output: String(e) }; }
+  busy(false);
+  // hosts yazilamadi (antivirus vb.): islem tamam, sadece kullanicidan yonetici izni gerekiyor
+  r.hostsPending = String(r.output || '').includes(HOSTS_MARK);
+  if (r.hostsPending) r.output = r.output.split('\n').filter(l => !l.includes(HOSTS_MARK)).join('\n');
+  if (r.ok && r.hostsPending) { await refresh(); hostsDialog(); return r; }
+  if (r.ok) { if (ok) toast(ok); }
+  else showOutput('İşlem başarısız', r.output);
+  await refresh();
+  return r;
+}
+
+// ---------------------------------------------------------- hosts izni
+// Panel arka planda calisir; antivirus hosts degisikligine orada izin vermeyebilir. phpserver:// baglantisi
+// kullanicinin oturumunda kucuk bir betik acar, Windows yonetici izni ister ve hosts kayitlarini esitler.
+const HOSTS_MARK = 'HOSTS_IZIN_GEREKLI';
+let hostsTimer = null;
+function hostsDialog() {
+  const status = el('p', { class: 'hint', style: 'margin:14px 0 0;min-height:1.4em' }, '');
+  const d = openDlg({ title: 'Yönetici izni gerekiyor', body: el('div', {},
+    el('p', { style: 'margin:0 0 12px' }, 'Site hazır. Adresinin bu bilgisayarda açılabilmesi için Windows hosts dosyasına kayıt eklenmesi gerekiyor; bunun için bir kez yönetici izni vermeniz yeterli.'),
+    el('ol', { style: 'margin:0;padding-left:20px;line-height:1.8' },
+      el('li', {}, el('b', {}, 'Yönetici izni ver'), ' düğmesine basın.'),
+      el('li', {}, 'Tarayıcı “phpserver açılsın mı?” diye sorarsa ', el('b', {}, 'Aç'), ' deyin.'),
+      el('li', {}, 'Windows izin isterse ', el('b', {}, 'Evet'), ' deyin.'),
+      el('li', {}, 'Antivirüs programınız uyarı gösterirse ', el('b', {}, 'İzin ver'), ' deyin.')),
+    status),
+    foot: [
+      btn('Daha sonra', { onclick: () => d.close() }),
+      btn('Yönetici izni ver', { cls: 'primary', onclick: () => {
+        location.href = 'phpserver://hosts';
+        status.textContent = 'Onayınız bekleniyor…';
+        waitHosts(d, status);
+      } }, 'check')] });
+}
+function waitHosts(d, status) {
+  clearInterval(hostsTimer);
+  const until = Date.now() + 120000;
+  hostsTimer = setInterval(async () => {
+    if (!d.open || Date.now() > until) { clearInterval(hostsTimer); if (d.open) status.textContent = 'Onay gelmedi. Düğmeye tekrar basabilirsiniz.'; return; }
+    try {
+      const r = await api('state');
+      if (r.ok && !r.state.hostsPending) {
+        clearInterval(hostsTimer); S = r.state; render(); d.close();
+        toast('Site adresleri etkinleştirildi');
+      }
+    } catch (e) { /* panel mesgul */ }
+  }, 2000);
+}
+function hostsBanner() {
+  return S.hostsPending ? el('div', { class: 'banner' }, icon('alert'),
+    el('span', {}, 'Bazı site adreslerinin açılması için yönetici izni gerekiyor.'),
+    btn('İzin ver', { cls: 'sm primary', onclick: hostsDialog })) : null;
+}
+
+async function refresh() {
+  try {
+    const r = await api('state');
+    if (!r.ok) { showOutput('Durum okunamadı', r.output); return; }
+    S = r.state; render();
+  } catch (e) { /* panel yeniden basliyor olabilir */ }
+}
+
+// ---------------------------------------------------------- pencereler
+function openDlg({ title, sub, body, foot = [], wide = false }) {
+  const d = q('#dlg');
+  d.className = wide ? 'wide' : '';
+  setKids(d, 
+    el('div', { class: 'dlg-h' }, el('h3', {}, title), sub ? el('span', { class: 'sub', title: sub }, sub) : null,
+      el('button', { class: 'btn ghost icon', title: 'Kapat', onclick: () => d.close() }, icon('x'))),
+    el('div', { class: 'dlg-b' }, body),
+    foot.length ? el('div', { class: 'dlg-f' }, foot) : null);
+  d.showModal();
+  return d;
+}
+function showOutput(title, text) { openDlg({ title, body: colorize(text), wide: true, foot: [btn('Kapat', { onclick: () => q('#dlg').close() })] }); }
+
+async function showLog(which, label) {
+  const r = await api('log', { which });
+  const pre = el('pre', { class: 'viewer' }, r.content ?? r.output);
+  openDlg({ title: label || 'Log', sub: which, body: pre, wide: true, foot: [btn('Yenile', { onclick: () => showLog(which, label) }, 'refresh'), btn('Kapat', { onclick: () => q('#dlg').close() })] });
+  pre.scrollTop = pre.scrollHeight;
+}
+
+async function editIni(branch) {
+  const r = await api('ini-get', { branch });
+  if (!r.ok) { showOutput('php.ini açılamadı', r.output); return; }
+  const ta = el('textarea', { spellcheck: 'false' }); ta.value = r.content;
+  const d = openDlg({ title: 'php.ini · PHP ' + branch, sub: r.path, body: ta, wide: true, foot: [
+    btn('Vazgeç', { onclick: () => d.close() }),
+    btn('Kaydet ve uygula', { cls: 'primary', onclick: async () => { d.close(); await run('ini-save', { branch, content: ta.value }, { ok: 'php.ini kaydedildi', msg: 'php.ini uygulanıyor…' }); } })] });
+  const i = r.content.indexOf('phpserver ayarlari');
+  if (i > 0) { ta.focus(); ta.setSelectionRange(i, i); const ratio = i / r.content.length; ta.scrollTop = ta.scrollHeight * ratio - 40; }
+}
+
+function addSiteDialog() {
+  const c = S.config;
+  const name = el('input', { type: 'text', name: 'name', required: true, autocomplete: 'off', placeholder: 'projem', pattern: '[a-z0-9]([a-z0-9\\-]*[a-z0-9])?' });
+  const path = el('input', { type: 'text', name: 'path', autocomplete: 'off', placeholder: c.sitesRoot + '\\projem' });
+  const php = el('select', { name: 'php' }, phpOptions('default'));
+  const docroot = el('input', { type: 'text', name: 'docroot', autocomplete: 'off', placeholder: 'boş bırakın veya: public' });
+  name.addEventListener('input', () => { name.value = name.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); path.placeholder = c.sitesRoot + '\\' + (name.value || 'projem'); });
+  const form = el('form', { class: 'form', id: 'add-form' },
+    el('div', { class: 'field' }, el('label', {}, 'Site adı'),
+      el('div', { class: 'input-suffix' }, name, el('span', {}, '.' + c.tld)),
+      el('span', { class: 'hint' }, 'Küçük harf, rakam ve tire.')),
+    el('div', { class: 'field' }, el('label', {}, 'Proje klasörü'), path,
+      el('span', { class: 'hint' }, 'Boş bırakırsanız ' + c.sitesRoot + ' altında oluşturulur. Klasör yoksa örnek bir index.php ile açılır.')),
+    el('div', { class: 'row2' },
+      el('div', { class: 'field' }, el('label', {}, 'PHP sürümü'), php),
+      el('div', { class: 'field' }, el('label', {}, 'Belge kökü'), docroot, el('span', { class: 'hint' }, 'public\\index.php varsa otomatik seçilir.'))));
+  const d = openDlg({ title: 'Yeni site', body: form, foot: [
+    btn('Vazgeç', { onclick: () => d.close() }),
+    el('button', { class: 'btn primary', type: 'submit', form: 'add-form' }, icon('plus'), 'Siteyi oluştur')] });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(form));
+    d.close();
+    const r = await run('site-add', data, { msg: data.name + '.' + c.tld + ' oluşturuluyor…' });
+    if (r.ok && !r.hostsPending) toast('https://' + data.name + '.' + c.tld + ' hazır');
+  });
+  setTimeout(() => name.focus(), 50);
+}
+
+function confirmDlg(title, text, okLabel, onOk, danger = false) {
+  const d = openDlg({ title, body: el('p', { style: 'margin:0' }, text), foot: [
+    btn('Vazgeç', { onclick: () => d.close() }),
+    btn(okLabel, { cls: danger ? 'primary danger-bg' : 'primary', onclick: () => { d.close(); onOk(); } })] });
+}
+
+// ---------------------------------------------------------- yardimci veri
+const httpsSuffix = () => S.config.ports.https == 443 ? '' : ':' + S.config.ports.https;
+const siteUrl = s => 'https://' + s.domain + httpsSuffix() + '/';
+const sitePhp = s => (s.php && s.php !== 'default') ? s.php : S.config.phpDefault;
+const isOn = k => S[k].state === 'calisiyor';
+function phpOptions(sel) {
+  return [el('option', { value: 'default', selected: sel === 'default' }, 'Varsayılan (' + S.config.phpDefault + ')'),
+    ...S.php.map(p => el('option', { value: p.branch, selected: sel === p.branch }, 'PHP ' + p.branch))];
+}
+function copy(text) { navigator.clipboard.writeText(text).then(() => toast('Kopyalandı: ' + text, 'info')); }
+
+// ---------------------------------------------------------- gorunumler
+const VIEWS = {
+  overview: { title: 'Genel Bakış', sub: 'Yerel geliştirme ortamınızın özeti' },
+  sites: { title: 'Siteler', sub: 'Her site kendi PHP sürümünü kullanabilir' },
+  php: { title: 'PHP', sub: 'Sürümler, php.ini ve Xdebug' },
+  mariadb: { title: 'MariaDB', sub: 'Veritabanı sunucusu' },
+  updates: { title: 'Güncellemeler', sub: 'Yeni sürümleri kurun, gerekirse geri alın' },
+  tools: { title: 'Araçlar ve Loglar', sub: 'Servisler, sorun tespiti ve log dosyaları' },
+};
+const currentView = () => (location.hash.slice(1) in VIEWS) ? location.hash.slice(1) : 'overview';
+
+function render() {
+  if (!S) return;
+  const v = currentView();
+  qa('#nav a').forEach(a => a.classList.toggle('active', a.dataset.view === v));
+  qa('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  q('#title').textContent = VIEWS[v].title;
+  q('#subtitle').textContent = VIEWS[v].sub;
+
+  // kenar cubugu
+  for (const k of ['apache', 'mariadb']) q('#sdot-' + k).className = 'dot ' + (isOn(k) ? 'on' : 'off');
+  q('#sver-apache').textContent = (S.apache.version || '').split('-')[0];
+  q('#sver-mariadb').textContent = S.mariadb.active;
+  q('#nav-sites').textContent = S.sites.length || '';
+  const upd = (S.updates && S.updates.items) || [];
+  const nb = q('#nav-upd'); nb.hidden = !upd.length; nb.textContent = upd.length;
+
+  // ust eylemler
+  const actions = q('#actions'); actions.replaceChildren();
+  if (v === 'overview' || v === 'sites') actions.append(btn('Yeni site', { cls: 'primary', onclick: addSiteDialog }, 'plus'));
+  if (v === 'updates') actions.append(btn('Kontrol et', { onclick: () => run('update-check', {}, { ok: 'Kontrol tamamlandı', msg: 'Yeni sürümler kontrol ediliyor…' }) }, 'refresh'));
+
+  ({ overview: renderOverview, sites: renderSites, php: renderPhp, mariadb: renderDb, updates: renderUpdates, tools: renderTools })[v](q('#view-' + v));
+}
+
+function svcButton(k) {
+  return isOn(k)
+    ? btn('Durdur', { cls: 'sm', onclick: () => run('service', { cmd: 'stop', target: k }, { ok: k + ' durduruldu' }) }, 'stop')
+    : btn('Başlat', { cls: 'sm primary', onclick: () => run('service', { cmd: 'start', target: k }, { ok: k + ' başlatıldı' }) }, 'play');
+}
+
+function renderOverview(root) {
+  const c = S.config, upd = (S.updates && S.updates.items) || [];
+  const stat = (label, ic, value, meta) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(ic), label), el('div', { class: 'value' }, value), el('div', { class: 'meta' }, meta));
+  const status = k => pill(isOn(k) ? 'Çalışıyor' : 'Durdu', isOn(k) ? 'ok' : 'bad');
+
+  setKids(root, 
+    hostsBanner(),
+    upd.length ? el('div', { class: 'banner' }, icon('down'), el('span', {}, upd.length + ' güncelleme mevcut: ' + upd.map(u => (u.kind === 'php' ? 'PHP ' : u.kind === 'mariadb' ? 'MariaDB ' : u.kind === 'xdebug' ? 'Xdebug ' : 'Apache ') + u.latest).join(', ')),
+      el('a', { class: 'btn sm', href: '#updates' }, 'Görüntüle')) : null,
+    el('div', { class: 'grid stats' },
+      stat('Apache', 'globe', (S.apache.version || '').split('-')[0], [status('apache'), svcButton('apache')]),
+      stat('MariaDB', 'db', S.mariadb.active, [status('mariadb'), svcButton('mariadb')]),
+      stat('Varsayılan PHP', 'code', c.phpDefault, [el('span', {}, (S.php.find(p => p.default) || {}).version || '')]),
+      stat('Siteler', 'globe', String(S.sites.length), [el('span', {}, '.' + c.tld + ' alan adları')])),
+    el('div', { class: 'grid two' },
+      el('div', { class: 'card' },
+        el('div', { class: 'card-h' }, el('h2', {}, 'Siteler'), el('div', { class: 'right' }, el('a', { href: '#sites' }, 'Tümünü yönet'))),
+        S.sites.length
+          ? el('div', { class: 'quick-sites' }, S.sites.slice(0, 8).map(s =>
+              el('a', { href: siteUrl(s), target: '_blank', rel: 'noopener' }, icon('globe'), el('span', { class: 'site-name' }, s.domain), pill('PHP ' + sitePhp(s), s.php === 'default' ? '' : 'accent'))))
+          : emptyState('Henüz site yok', 'İlk sitenizi ekleyin; https adresi ve sertifikası otomatik hazırlanır.', 'Yeni site', addSiteDialog)),
+      el('div', { class: 'card' },
+        el('div', { class: 'card-h' }, el('h2', {}, 'Hızlı PHP değişimi')),
+        el('div', { class: 'card-b' },
+          el('p', { style: 'margin:0 0 12px;color:var(--muted);font-size:13px' }, 'Kendine özel sürüm seçilmemiş siteler ve komut satırı bu sürümü kullanır.'),
+          phpSeg()))));
+}
+
+function phpSeg() {
+  return el('div', { class: 'seg' }, S.php.map(p => el('button', { class: p.default ? 'active' : '', title: p.default ? 'Varsayılan sürüm' : 'Varsayılan yap',
+    onclick: () => !p.default && run('php-default', { branch: p.branch }, { ok: 'Varsayılan PHP artık ' + p.branch, msg: 'PHP ' + p.branch + ' varsayılan yapılıyor…' }) },
+    el('b', {}, p.branch), el('small', {}, p.default ? p.version + ' · varsayılan' : p.version))));
+}
+
+function emptyState(title, text, label, action) {
+  return el('div', { class: 'empty' }, icon('globe'), el('h3', {}, title), el('p', {}, text), label ? btn(label, { cls: 'primary', onclick: action }, 'plus') : null);
+}
+
+function renderSites(root) {
+  const keepFocus = document.activeElement && document.activeElement.id === 'site-search';
+  const search = el('input', { type: 'search', id: 'site-search', placeholder: 'Site ara…', value: siteFilter, style: 'width:240px',
+    oninput: e => { siteFilter = e.target.value.toLowerCase(); renderSites(root); } });
+  const list = S.sites.filter(s => !siteFilter || s.domain.includes(siteFilter) || s.docroot.toLowerCase().includes(siteFilter));
+  setKids(root, hostsBanner(), el('div', { class: 'card' },
+    el('div', { class: 'card-h' }, el('h2', {}, S.sites.length + ' site'), el('div', { class: 'right' }, search)),
+    !S.sites.length
+      ? emptyState('Henüz site yok', 'Bir site eklediğinizde https://ad.' + S.config.tld + ' adresi, SSL sertifikası ve hosts kaydı otomatik oluşturulur.', 'Yeni site', addSiteDialog)
+      : !list.length ? el('div', { class: 'empty' }, el('p', {}, 'Aramayla eşleşen site yok.'))
+      : el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:210px' }, 'PHP'), el('th', { style: 'width:1%' }, ''))),
+          el('tbody', {}, list.map(s => el('tr', {},
+            el('td', {}, el('a', { class: 'site-name', href: siteUrl(s), target: '_blank', rel: 'noopener' }, s.domain),
+              s.hostsOk === false ? el('button', { class: 'pill warn', style: 'margin-left:8px;cursor:pointer', title: 'Yönetici izni ver', onclick: hostsDialog }, 'İzin bekliyor') : null,
+              el('span', { class: 'sub mono' }, s.docroot)),
+            el('td', {}, el('select', { onchange: e => run('site-php', { name: s.name, branch: e.target.value }, { ok: s.domain + ' → PHP ' + (e.target.value === 'default' ? S.config.phpDefault + ' (varsayılan)' : e.target.value), msg: 'PHP sürümü değiştiriliyor…' }) }, phpOptions(s.php))),
+            el('td', { class: 'actions' },
+              el('a', { class: 'btn ghost icon', href: siteUrl(s), target: '_blank', rel: 'noopener', title: 'Tarayıcıda aç' }, icon('ext')),
+              btn('', { cls: 'ghost icon', title: 'Klasör yolunu kopyala', onclick: () => copy(s.path) }, 'copy'),
+              btn('', { cls: 'ghost icon', title: 'Hata logu', onclick: () => showLog('site-' + s.name, s.domain + ' hata logu') }, 'file'),
+              btn('', { cls: 'ghost icon danger', title: 'Siteyi kaldır', onclick: () => confirmDlg(s.domain + ' kaldırılsın mı?', 'Site, sertifikası ve hosts kaydı silinir. Proje dosyalarınıza (' + s.path + ') dokunulmaz.', 'Kaldır', () => run('site-remove', { name: s.name }, { ok: s.domain + ' kaldırıldı' })) }, 'trash'))))))));
+  if (keepFocus) { const i = q('#site-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+
+function renderPhp(root) {
+  const usage = b => S.sites.filter(s => sitePhp(s) === b).length;
+  setKids(root, 
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Varsayılan sürüm')),
+      el('div', { class: 'card-b' }, phpSeg())),
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Kurulu sürümler'), el('p', {}, 'Xdebug: kod içinde adım adım hata ayıklama (port 9003). Açıkken siteler yavaşlar.')),
+      S.php.map(p => {
+        const sw = el('input', { type: 'checkbox', checked: p.xdebug, onchange: e => run('xdebug', { branch: p.branch, on: e.target.checked }, { ok: 'Xdebug ' + (e.target.checked ? 'açıldı' : 'kapatıldı') + ' · PHP ' + p.branch, msg: e.target.checked ? 'Xdebug hazırlanıyor…' : 'Xdebug kapatılıyor…' }) });
+        return el('div', { class: 'list-row' },
+          el('div', { class: 'ver' }, el('b', {}, p.branch), el('small', {}, p.version)),
+          el('div', { class: 'grow' },
+            p.default ? pill('Varsayılan', 'accent') : null,
+            pill(usage(p.branch) + ' site'),
+            p.xdebug ? pill('Xdebug ' + (p.xdebugVersion || ''), 'warn') : null),
+          el('div', { class: 'end' },
+            el('label', { class: 'switch', title: 'Xdebug' }, sw, el('span', { class: 'track' }), el('span', { style: 'font-size:13px;color:var(--muted)' }, 'Xdebug')),
+            btn('php.ini', { cls: 'sm', onclick: () => editIni(p.branch) }, 'file'),
+            btn('Log', { cls: 'sm', onclick: () => showLog('php-' + p.branch, 'PHP ' + p.branch + ' hata logu') }),
+            p.default ? null : btn('Varsayılan yap', { cls: 'sm', onclick: () => run('php-default', { branch: p.branch }, { ok: 'Varsayılan PHP artık ' + p.branch }) })));
+      })));
+}
+
+function renderDb(root) {
+  const c = S.config;
+  const kv = (k, v, copyVal) => [el('dt', {}, k), el('dd', {}, v), copyVal != null ? btn('', { cls: 'ghost icon sm', title: 'Kopyala', onclick: () => copy(copyVal) }, 'copy') : el('span')];
+  setKids(root, el('div', { class: 'grid two' },
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Sürümler'), el('p', {}, 'Aynı anda bir sürüm çalışır; her sürümün veritabanları ayrıdır.')),
+      S.mariadb.installed.map(d => {
+        const act = d.branch === S.mariadb.active;
+        return el('div', { class: 'list-row' },
+          el('div', { class: 'ver' }, el('b', {}, d.branch), el('small', {}, d.version)),
+          el('div', { class: 'grow' }, act ? pill(isOn('mariadb') ? 'Aktif · çalışıyor' : 'Aktif · durdu', isOn('mariadb') ? 'ok' : 'bad') : null),
+          el('div', { class: 'end' }, act ? svcButton('mariadb')
+            : btn('Bu sürüme geç', { cls: 'sm', onclick: () => confirmDlg('MariaDB ' + d.branch + ' sürümüne geçilsin mi?', 'Şu anki sürüm (' + S.mariadb.active + ') durdurulur ve ' + d.branch + ' başlatılır. ' + d.branch + ' kendi veritabanlarıyla açılır; mevcut veritabanlarınız silinmez, ' + S.mariadb.active + ' sürümüne döndüğünüzde yerinde olur.', 'Geç', () => run('db-use', { branch: d.branch }, { ok: 'MariaDB ' + d.branch + ' aktif', msg: 'MariaDB ' + d.branch + ' başlatılıyor…' })) })));
+      })),
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Bağlantı bilgileri')),
+      el('div', { class: 'card-b' },
+        el('dl', { class: 'kv', style: 'margin:0' },
+          kv('Sunucu', '127.0.0.1', '127.0.0.1'), kv('Port', String(c.ports.db), String(c.ports.db)),
+          kv('Kullanıcı', 'root', 'root'), kv('Şifre', c.dbRootPassword ? '••••••' : '(boş)', null)),
+        el('p', { style: 'margin:16px 0 0;color:var(--muted);font-size:12.5px' }, 'Sadece bu bilgisayardan erişilebilir. Kendi ayarlarınız için: data\\mariadb\\<sürüm>\\my.custom.ini')))));
+}
+
+function renderUpdates(root) {
+  const u = S.updates || {}, items = u.items || [];
+  const NAMES = { php: 'PHP', mariadb: 'MariaDB', apache: 'Apache', xdebug: 'Xdebug' };
+  const rb = [];
+  for (const p of S.php) if (p.previous) rb.push(['php', p.branch, p.version, p.previous]);
+  for (const d of S.mariadb.installed) if (d.previous) rb.push(['mariadb', d.branch, d.version, d.previous]);
+  if (S.apache.previous) rb.push(['apache', '', S.apache.version, S.apache.previous]);
+
+  setKids(root, 
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, items.length ? items.length + ' güncelleme mevcut' : 'Güncellemeler'),
+        el('p', {}, u.checked ? 'Son kontrol: ' + u.checked : 'Henüz kontrol edilmedi'),
+        el('div', { class: 'right' }, items.length ? btn('Hepsini güncelle', { cls: 'primary', onclick: () => confirmDlg('Güncellemeler kurulsun mu?', 'Yeni sürümler indirilip kurulur. Eski sürümler yedek olarak kalır; sorun olursa tek tıkla geri dönebilirsiniz. Ayarlarınız ve veritabanlarınız korunur. Birkaç dakika sürebilir.', 'Güncelle', () => run('update-apply', {}, { ok: 'Güncelleme tamamlandı', msg: 'Güncelleniyor, lütfen bekleyin…' })) }, 'down') : null)),
+      items.length
+        ? items.map(it => el('div', { class: 'list-row' },
+            el('div', { class: 'ver' }, el('b', { style: 'font-size:15px' }, NAMES[it.kind] + (it.branch ? ' ' + it.branch : ''))),
+            el('div', { class: 'grow mono' }, it.current, ' → ', el('strong', { style: 'color:var(--ok)' }, it.latest))))
+        : el('div', { class: 'empty' }, icon('check'), el('h3', {}, u.checked ? 'Her şey güncel' : 'Kontrol edilmedi'),
+            el('p', {}, u.checked ? 'Kurulu tüm bileşenler en son sürümde.' : 'Yeni sürüm olup olmadığını görmek için kontrol edin.'),
+            btn('Şimdi kontrol et', { onclick: () => run('update-check', {}, { ok: 'Kontrol tamamlandı', msg: 'Yeni sürümler kontrol ediliyor…' }) }, 'refresh'))),
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Geri al'), el('p', {}, 'Güncellemeden sonra sorun olursa önceki sürüme dönün.')),
+      rb.length
+        ? rb.map(([kind, branch, cur, prev]) => el('div', { class: 'list-row' },
+            el('div', { class: 'ver' }, el('b', { style: 'font-size:15px' }, NAMES[kind] + (branch ? ' ' + branch : ''))),
+            el('div', { class: 'grow mono' }, cur, ' → ', prev),
+            el('div', { class: 'end' }, btn('Geri al', { cls: 'sm', onclick: () => confirmDlg(NAMES[kind] + ' ' + branch + ' geri alınsın mı?', cur + ' sürümünden ' + prev + ' sürümüne dönülecek. Ayarlarınız korunur.', 'Geri al', () => run('rollback', { kind, branch }, { ok: 'Geri alındı: ' + prev })) }, 'undo'))))
+        : el('div', { class: 'card-b', style: 'color:var(--muted)' }, 'Geri dönülebilecek eski sürüm yok. Bir güncelleme yaptığınızda önceki sürüm burada görünür.')));
+}
+
+function renderTools(root) {
+  const svcRow = (k, label) => el('div', { class: 'svc-row' },
+    el('span', { class: 'dot ' + (isOn(k) ? 'on' : 'off') }), el('span', { class: 'name' }, label),
+    pill(isOn(k) ? 'Çalışıyor' : 'Durdu', isOn(k) ? 'ok' : 'bad'),
+    el('div', { class: 'end' },
+      btn('Başlat', { cls: 'sm', disabled: isOn(k), onclick: () => run('service', { cmd: 'start', target: k }, { ok: label + ' başlatıldı' }) }, 'play'),
+      btn('Durdur', { cls: 'sm', disabled: !isOn(k), onclick: () => run('service', { cmd: 'stop', target: k }, { ok: label + ' durduruldu' }) }, 'stop'),
+      btn('Yeniden başlat', { cls: 'sm', onclick: () => run('service', { cmd: 'restart', target: k }, { ok: label + ' yeniden başlatıldı' }) }, 'refresh')));
+  const logs = [['apache', 'Apache hata logu'], ['mariadb', 'MariaDB logu'], ...S.php.map(p => ['php-' + p.branch, 'PHP ' + p.branch + ' logu'])];
+
+  setKids(root, 
+    el('div', { class: 'grid two' },
+      el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Servisler')), svcRow('apache', 'Apache'), svcRow('mariadb', 'MariaDB')),
+      el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Loglar')),
+        el('div', { class: 'card-b log-grid' }, logs.map(([w, l]) => btn(l, { cls: 'sm', onclick: () => showLog(w, l) }, 'file'))))),
+    el('div', { class: 'card' },
+      el('div', { class: 'card-h' }, el('h2', {}, 'Sorun tespiti'), el('p', {}, 'Portlar, Apache yapılandırması, PHP sürümleri ve siteler kontrol edilir.'),
+        el('div', { class: 'right' }, btn('Çalıştır', { cls: 'primary', onclick: async () => {
+          busy(true, 'Kontrol ediliyor…'); const r = await api('doctor'); busy(false); doctorOut = r.output; renderTools(root); } }, 'bug'))),
+      el('div', { class: 'card-b' }, doctorOut ? colorize(doctorOut) : el('span', { style: 'color:var(--muted)' }, 'Bir sorun yaşıyorsanız önce bunu çalıştırın.'))));
+}
+
+// ---------------------------------------------------------- olaylar
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-svc]');
+  if (b) run('service', { cmd: b.dataset.svc, target: b.dataset.target }, { ok: 'Servisler yeniden başlatıldı', msg: 'Servisler yeniden başlatılıyor…' });
+});
+window.addEventListener('hashchange', render);
+// servis durumunu arada bir tazele (sekme acikken)
+setInterval(() => { if (!busyNow && !document.hidden && !q('#dlg').open) refresh(); }, 20000);
+refresh();
+</script>
+</body>
+</html>

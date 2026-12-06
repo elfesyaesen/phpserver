@@ -1,0 +1,217 @@
+#Requires -Version 5.1
+# phpserver komut satiri araci. Kullanim: phpserver help
+
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }   # panel UTF-8 bekler
+Import-Module (Join-Path $PSScriptRoot '..\core\PhpServer.psm1') -Force -DisableNameChecking
+
+function Show-Help {
+    @'
+phpserver - yerel PHP gelistirme ortami
+
+  phpserver panel                      Yonetim panelini tarayicida ac
+  phpserver status                     Durum ozeti
+  phpserver start|stop|restart [apache|mariadb]
+  phpserver doctor                     Sorun tespiti (portlar, config, siteler)
+  phpserver rebuild                    Apache yapilandirmasini yeniden uret
+  phpserver hosts sync                 hosts kayitlarini site listesine gore esitle
+  phpserver tld [local]                Alan adi uzantisini goster/degistir (tum siteler)
+
+  phpserver php list                   Kurulu PHP surumleri
+  phpserver php use <8.5>              Varsayilan PHP surumunu degistir
+  phpserver php ini [8.5]              php.ini dosyasini Not Defteri'nde ac
+
+  phpserver site list
+  phpserver site add <ad> [-path <klasor>] [-php <8.4>] [-docroot <public>]
+  phpserver site php <ad> <8.4|default>
+  phpserver site remove <ad>
+
+  phpserver db list                    Kurulu MariaDB surumleri
+  phpserver db use <11.8>              Aktif MariaDB surumunu degistir
+  phpserver db shell                   MariaDB konsolu
+
+  phpserver update check               Yeni surum var mi bak (internet)
+  phpserver update                     Yeni surumleri kur (eskiler yedek olarak kalir)
+  phpserver update rollback <php|mariadb|apache> [dal]
+                                       Bir onceki surume geri don
+  phpserver versions                   Kurulu tum surumler (yedekler dahil)
+
+  phpserver xdebug status
+  phpserver xdebug on|off [8.5]        Xdebug ac/kapat (varsayilan: varsayilan PHP)
+'@ | Write-Host
+}
+
+# -anahtar deger ve --anahtar deger bicimini ayristirir
+function Get-Opts([string[]]$a) {
+    $o = @{ _ = @() }
+    for ($i = 0; $i -lt $a.Count; $i++) {
+        if ($a[$i] -match '^--?([a-z]+)$') {
+            $k = $Matches[1]
+            if ($i + 1 -lt $a.Count -and $a[$i + 1] -notmatch '^--?[a-z]') { $o[$k] = $a[$i + 1]; $i++ } else { $o[$k] = $true }
+        } else { $o._ += $a[$i] }
+    }
+    $o
+}
+
+function Get-Components([string]$which) {
+    if (-not $which -or $which -eq 'all') { return @('mariadb', 'apache') }
+    if (@('apache', 'mariadb') -notcontains $which) { throw "Bilinmeyen bilesen: $which (apache | mariadb)" }
+    @($which)
+}
+
+$cmd = if ($args.Count) { [string]$args[0] } else { 'help' }
+$sub = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+# @() sart: tek elemanli dizi if ifadesinden duz metin olarak doner, $rest[0] ilk harfi verir
+$rest = @(if ($args.Count -gt 2) { $args[2..($args.Count - 1)] | ForEach-Object { [string]$_ } })
+
+try {
+    switch ($cmd) {
+        'status' {
+            $s = Get-StackStatus
+            $c = Get-StackConfig
+            Write-Host "Apache   : $($s.Apache)  ($($s.ApacheVersion), port $($c.ports.http)/$($c.ports.https))"
+            Write-Host "MariaDB  : $($s.MariaDb)  ($($s.MariaDbActive), port $($c.ports.db))"
+            Write-Host "PHP      : varsayilan $($s.PhpDefault)  (kurulu: $($s.PhpInstalled -join ', '))"
+            Write-Host "Mod      : $($s.Mode)   Siteler: $($s.Sites)"
+        }
+        'start' { foreach ($x in Get-Components $sub) { Start-Component $x } }
+        'stop' { foreach ($x in Get-Components $sub) { Stop-Component $x } }
+        'restart' { foreach ($x in Get-Components $sub) { Stop-Component $x; Start-Component $x } }
+        'rebuild' { Update-Apache; Write-Ok 'Yapilandirma yeniden uretildi' }
+        'doctor' { Invoke-Doctor }
+        'hosts' {
+            if ($sub -ne 'sync') { throw 'Kullanim: phpserver hosts sync' }
+            Sync-Hosts
+        }
+        'tld' { if (-not $sub) { Write-Host ".$((Get-StackConfig).tld)" } else { Set-Tld $sub } }
+        'json' { Get-StackState | ConvertTo-Json -Depth 8 -Compress }
+        'panel' {
+            $c = Get-StackConfig
+            $port = 7070
+            if ($c.ports.PSObject.Properties.Name -contains 'panel') { $port = $c.ports.panel }
+            Start-Process "http://127.0.0.1:$port/"
+        }
+
+        'php' {
+            switch ($sub) {
+                'list' {
+                    $c = Get-StackConfig
+                    foreach ($b in Get-PhpBranches) {
+                        $i = Get-PhpInfo $b
+                        $mark = if ($b -eq $c.phpDefault) { '*' } else { ' ' }
+                        Write-Host (" {0} {1,-5} {2}" -f $mark, $b, $i.Version)
+                    }
+                }
+                'use' { if (-not $rest) { throw 'Kullanim: phpserver php use <surum>' }; Set-DefaultPhp $rest[0] }
+                'ini' {
+                    $b = if ($rest) { $rest[0] } else { (Get-StackConfig).phpDefault }
+                    Start-Process notepad.exe (Get-PhpInfo $b).Ini
+                    Write-Info 'Kaydettikten sonra: phpserver restart apache'
+                }
+                default { Show-Help }
+            }
+        }
+
+        'site' {
+            switch ($sub) {
+                'list' {
+                    $c = Get-StackConfig
+                    $sites = Get-Sites
+                    if (-not $sites) { Write-Host 'Henuz site yok. Ekle: phpserver site add <ad>'; break }
+                    foreach ($s in $sites) {
+                        $php = if ($s.php -eq 'default') { "$($c.phpDefault) (varsayilan)" } else { $s.php }
+                        Write-Host ("  {0,-30} PHP {1,-16} {2}" -f "https://$($s.domain)$(Get-HttpsSuffix $c)", $php, $s.docroot)
+                    }
+                }
+                'add' {
+                    $o = Get-Opts $rest
+                    if (-not $o._) { throw 'Kullanim: phpserver site add <ad> [-path <klasor>] [-php <surum>] [-docroot <alt klasor>]' }
+                    $p = @{ Name = $o._[0] }
+                    if ($o.path) { $p.Path = $o.path }
+                    if ($o.php) { $p.Php = $o.php }
+                    if ($o.docroot) { $p.DocRoot = $o.docroot }
+                    Add-Site @p
+                }
+                'php' { if ($rest.Count -lt 2) { throw 'Kullanim: phpserver site php <ad> <surum|default>' }; Set-SitePhp $rest[0] $rest[1] }
+                'remove' { if (-not $rest) { throw 'Kullanim: phpserver site remove <ad>' }; Remove-Site $rest[0] }
+                default { Show-Help }
+            }
+        }
+
+        'db' {
+            switch ($sub) {
+                'list' {
+                    $c = Get-StackConfig
+                    foreach ($b in Get-MariaDbBranches) {
+                        $v = Split-Path (Get-JunctionTarget (Join-Root 'mariadb' $b)) -Leaf
+                        $mark = if ($b -eq $c.mariadbActive) { '*' } else { ' ' }
+                        Write-Host (" {0} {1,-5} {2}" -f $mark, $b, $v)
+                    }
+                }
+                'use' { if (-not $rest) { throw 'Kullanim: phpserver db use <surum>' }; Set-ActiveMariaDb $rest[0] }
+                'shell' {
+                    $c = Get-StackConfig
+                    $a = @('-uroot', '-h127.0.0.1', "-P$($c.ports.db)")
+                    if ($c.dbRootPassword) { $a += "-p$($c.dbRootPassword)" }
+                    & (Join-Root 'mariadb' $c.mariadbActive 'bin' 'mariadb.exe') @a
+                }
+                default { Show-Help }
+            }
+        }
+
+        'update' {
+            switch ($sub) {
+                'check' {
+                    $i = Get-UpdateInfo
+                    if (-not $i.items.Count) { Write-Ok 'Her sey guncel' }
+                    foreach ($it in $i.items) { Write-Host ("  {0,-8} {1,-5} {2} -> {3}" -f $it.kind, $it.branch, $it.current, $it.latest) }
+                    if ($i.items.Count) { Write-Host "`nKurmak icin: phpserver update" }
+                }
+                'rollback' {
+                    if (-not $rest) { throw 'Kullanim: phpserver update rollback <php|mariadb|apache> [dal]' }
+                    $b = if ($rest.Count -gt 1) { $rest[1] } else { '' }
+                    Undo-Update $rest[0] $b
+                }
+                '' { Install-Updates }
+                default { Show-Help }
+            }
+        }
+
+        'versions' {
+            $c = Get-StackConfig
+            $rows = @()
+            $rows += , @('apache', '', (Get-CurrentVersion 'apache' ''), (Get-VersionDirs 'apache' ''))
+            foreach ($b in Get-PhpBranches) { $rows += , @('php', $b, (Get-CurrentVersion 'php' $b), (Get-VersionDirs 'php' $b)) }
+            foreach ($b in Get-MariaDbBranches) { $rows += , @('mariadb', $b, (Get-CurrentVersion 'mariadb' $b), (Get-VersionDirs 'mariadb' $b)) }
+            foreach ($r in $rows) {
+                $others = @($r[3] | Where-Object { $_ -ne $r[2] })
+                $bak = if ($others) { "  (yedek: $($others -join ', '))" } else { '' }
+                Write-Host ("  {0,-8} {1,-5} {2}{3}" -f $r[0], $r[1], $r[2], $bak)
+            }
+            foreach ($b in Get-PhpBranches) {
+                $xv = Get-XdebugVersion $b
+                if ($xv) { Write-Host ("  {0,-8} {1,-5} {2}  ({3})" -f 'xdebug', $b, $xv, $(if (Test-XdebugEnabled $b) { 'acik' } else { 'kapali' })) }
+            }
+        }
+
+        'xdebug' {
+            $b = if ($rest) { $rest[0] } else { (Get-StackConfig).phpDefault }
+            switch ($sub) {
+                'on' { Enable-Xdebug $b }
+                'off' { Disable-Xdebug $b }
+                'status' {
+                    foreach ($x in Get-PhpBranches) {
+                        $st = if (Test-XdebugEnabled $x) { "ACIK (Xdebug $(Get-XdebugVersion $x))" } else { 'kapali' }
+                        Write-Host ("  PHP {0,-5} {1}" -f $x, $st)
+                    }
+                }
+                default { Show-Help }
+            }
+        }
+
+        default { Show-Help }
+    }
+} catch {
+    Write-Host "HATA: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}

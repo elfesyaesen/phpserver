@@ -1,0 +1,6 @@
+# derleme ciktilari ve indirilen arsivler (buyuk dosyalar; Setup.exe GitHub Releases'te)
+dist/
+cache/
+downloads/
+tools/mkcert.exe
+*.part

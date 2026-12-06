@@ -1,0 +1,4 @@
+# Windows projesi: betikler CRLF ile kalsin (.cmd dosyalari LF ile bozulabilir)
+* text=auto eol=crlf
+*.ico binary
+*.png binary
