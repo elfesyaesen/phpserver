@@ -1518,18 +1518,19 @@ function Add-Site {
     $domain = "$Name.$($c.tld)"
     if (-not $Path) { $Path = Join-Path $c.sitesRoot $Name }
     $Path = [IO.Path]::GetFullPath($Path)
-    if (-not (Test-Path $Path)) {
-        New-Dir $Path
-        Write-TextFile (Join-Path $Path 'index.php') "<?php`r`necho '<h1>$domain calisiyor</h1><p>PHP ' . PHP_VERSION . '</p>';`r`n"
-        Write-Info "Klasor olusturuldu: $Path"
-    }
     if ($DocRoot) {
         $docroot = if ([IO.Path]::IsPathRooted($DocRoot)) { $DocRoot } else { Join-Path $Path $DocRoot }
     } elseif (Test-Path (Join-Path $Path 'public\index.php')) {
         $docroot = Join-Path $Path 'public'
         Write-Info 'public\ klasoru bulundu, belge koku olarak kullaniliyor'
     } else { $docroot = $Path }
-    if (-not (Test-Path $docroot)) { throw "Belge koku bulunamadi: $docroot" }
+    $docroot = [IO.Path]::GetFullPath($docroot)
+    if (-not (Test-Path $Path)) { New-Dir $Path; Write-Info "Klasor olusturuldu: $Path" }
+    # Belge koku yoksa olusturulur ve icine ornek bir index.php konur (mevcut dosyalara dokunulmaz)
+    if (-not (Test-Path $docroot)) { New-Dir $docroot; Write-Info "Belge koku olusturuldu: $docroot" }
+    if (-not (Get-ChildItem $docroot -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        Write-TextFile (Join-Path $docroot 'index.php') "<?php`r`necho '<h1>$domain calisiyor</h1><p>PHP ' . PHP_VERSION . '</p>';`r`n"
+    }
 
     if (Test-PublicDomain $domain) {
         Write-Warn "$domain internette gercek bir site olarak kayitli. Bu bilgisayarda gercek siteye erisemezsiniz."

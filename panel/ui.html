@@ -503,7 +503,7 @@ function addSiteDialog() {
       el('span', { class: 'hint' }, 'Boş bırakırsanız ' + c.sitesRoot + ' altında oluşturulur. Klasör yoksa örnek bir index.php ile açılır.')),
     el('div', { class: 'row2' },
       el('div', { class: 'field' }, el('label', {}, 'PHP sürümü'), php),
-      el('div', { class: 'field' }, el('label', {}, 'Belge kökü'), docroot, el('span', { class: 'hint' }, 'public\\index.php varsa otomatik seçilir.'))));
+      el('div', { class: 'field' }, el('label', {}, 'Belge kökü'), docroot, el('span', { class: 'hint' }, 'public\\index.php varsa otomatik seçilir. Yazdığınız klasör yoksa oluşturulur.'))));
   const d = openDlg({ title: 'Yeni site', body: form, foot: [
     btn('Vazgeç', { onclick: () => d.close() }),
     el('button', { class: 'btn primary', type: 'submit', form: 'add-form' }, icon('plus'), 'Siteyi oluştur')] });
