@@ -145,6 +145,7 @@ Notlar:
 ```powershell
 tools\refresh-manifest.ps1           # resmi kaynaklardan güncel sürümleri manifest'e yazar
 tools\build-package.ps1 -Installer   # dist\phpserver-setup-<tarih>.exe (Inno Setup 6 gerekir)
+tools\build-package.ps1 -Installer -Version 2026.12.06.2   # ayni gun ikinci surum
 tools\build-package.ps1 -Offline     # dist\phpserver-<tarih>-offline.zip (komut satırı kurulumu için)
 ```
 

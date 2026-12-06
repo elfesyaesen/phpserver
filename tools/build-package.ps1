@@ -14,6 +14,7 @@
 param(
     [switch]$Offline,
     [switch]$Installer,
+    [string]$Version,   # varsayilan: bugunun tarihi (ayni gun ikinci surum icin ornek: 2026.12.06.2)
     [string]$OutDir = (Join-Path $PSScriptRoot '..\dist')
 )
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,8 @@ if ($Installer) { $Offline = $true }   # Setup.exe her zaman indirmeleri icerir
 Import-Module (Join-Path $PSScriptRoot '..\core\PhpServer.psm1') -Force -DisableNameChecking
 $src = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $manifest = Get-Content (Join-Path $src 'manifest\versions.json') -Raw | ConvertFrom-Json
-$stamp = Get-Date -Format 'yyyy.MM.dd'
+$stamp = if ($Version) { $Version } else { Get-Date -Format 'yyyy.MM.dd' }
+if ($stamp -notmatch '^\d{4}\.\d{2}\.\d{2}(\.\d+)?$') { throw "Gecersiz surum: $stamp (ornek: 2026.12.06 ya da 2026.12.06.2)" }
 $name = "phpserver-$stamp" + $(if ($Offline) { '-offline' } else { '' })
 $stage = Join-Path $env:TEMP $name
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
