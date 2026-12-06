@@ -747,6 +747,12 @@ function Get-SitesWithHosts {
     }
 }
 
+# Kurulu phpserver surumu (VERSION dosyasi; eski kurulumlarda yoksa bos)
+function Get-PhpserverVersion {
+    $f = Join-Root 'VERSION'
+    if (Test-Path $f) { (Get-Content $f -TotalCount 1).Trim() } else { '' }
+}
+
 function Get-StackState {
     $c = Get-StackConfig
     if (Test-LanEnabled $c) {
@@ -754,6 +760,7 @@ function Get-StackState {
         try { if (Sync-LanAddresses) { $c = Get-StackConfig } } catch { }
     }
     [pscustomobject]@{
+        version = (Get-PhpserverVersion)
         config  = $c
         apache  = [pscustomobject]@{
             state    = (Get-ComponentState 'apache')
@@ -1021,6 +1028,7 @@ function Unregister-HostsProtocol {
 function Get-StackStatus {
     $c = Get-StackConfig
     [pscustomobject]@{
+        Version       = (Get-PhpserverVersion)
         Mode          = $c.mode
         Apache        = (Get-ComponentState 'apache')
         ApacheVersion = (Split-Path (Get-JunctionTarget (Join-Root 'apache' 'current')) -Leaf)

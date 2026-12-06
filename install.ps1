@@ -60,7 +60,7 @@ if ($pkg.TrimEnd('\') -ne $Root.TrimEnd('\')) {
         New-Item -ItemType Directory -Force (Join-Path $Root 'downloads') | Out-Null
         Copy-Item -Path (Join-Path $pkgDl '*') -Destination (Join-Path $Root 'downloads') -Force
     }
-    foreach ($f in 'install.ps1', 'uninstall.ps1', 'README.md', 'phpserver.ico') {
+    foreach ($f in 'install.ps1', 'uninstall.ps1', 'README.md', 'phpserver.ico', 'VERSION', 'LICENSE') {
         if (Test-Path (Join-Path $pkg $f)) { Copy-Item (Join-Path $pkg $f) $Root -Force }
     }
 }

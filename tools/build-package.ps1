@@ -7,14 +7,14 @@
             Kurulum internetsiz ve hizli olur; ekipte herkes birebir ayni dosyalari kullanir.
   Paket dosyalari: bin, core, panel, templates, manifest, tools, www, install.ps1, uninstall.ps1, README.md
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File tools\build-package.ps1 -Installer   # dist\phpserver-setup-<tarih>.exe
+  powershell -ExecutionPolicy Bypass -File tools\build-package.ps1 -Installer   # dist\phpserver-setup-<VERSION>.exe
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools\build-package.ps1 -Offline
 #>
 param(
     [switch]$Offline,
     [switch]$Installer,
-    [string]$Version,   # varsayilan: bugunun tarihi (ayni gun ikinci surum icin ornek: 2026.12.06.2)
+    [string]$Version,   # varsayilan: depodaki VERSION dosyasi (buyuk.kucuk.yama, ornek 1.0.0)
     [string]$OutDir = (Join-Path $PSScriptRoot '..\dist')
 )
 $ErrorActionPreference = 'Stop'
@@ -22,8 +22,13 @@ if ($Installer) { $Offline = $true }   # Setup.exe her zaman indirmeleri icerir
 Import-Module (Join-Path $PSScriptRoot '..\core\PhpServer.psm1') -Force -DisableNameChecking
 $src = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $manifest = Get-Content (Join-Path $src 'manifest\versions.json') -Raw | ConvertFrom-Json
-$stamp = if ($Version) { $Version } else { Get-Date -Format 'yyyy.MM.dd' }
-if ($stamp -notmatch '^\d{4}\.\d{2}\.\d{2}(\.\d+)?$') { throw "Gecersiz surum: $stamp (ornek: 2026.12.06 ya da 2026.12.06.2)" }
+# Surum tek yerden gelir: VERSION dosyasi. Hata duzeltmesi 1.0.1, yeni ozellik 1.1.0, uyumsuz degisiklik 2.0.0
+$stamp = if ($Version) { $Version } else { (Get-Content (Join-Path $src 'VERSION') -TotalCount 1).Trim() }
+if ($stamp -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "Gecersiz surum: '$stamp'. Bicim buyuk.kucuk.yama olmali (ornek 1.0.0)." }
+# Yayinlanmis bir surum ayni numarayla tekrar derlenmesin
+$tags = @(git -C $src ls-remote --tags origin 2>$null | ForEach-Object { ($_ -split 'refs/tags/')[-1] })
+if ($tags -contains "v$stamp") { throw "v$stamp zaten yayinlanmis. VERSION dosyasindaki surumu artirin (ornek: hata duzeltmesi icin yama hanesi)." }
+Write-Host "==> phpserver $stamp" -ForegroundColor Cyan
 $name = "phpserver-$stamp" + $(if ($Offline) { '-offline' } else { '' })
 $stage = Join-Path $env:TEMP $name
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -33,7 +38,8 @@ foreach ($d in 'bin', 'core', 'panel', 'templates', 'manifest', 'tools', 'www') 
     Copy-Item (Join-Path $src $d) $stage -Recurse
 }
 Remove-Item (Join-Path $stage 'tools\mkcert.exe') -Force -ErrorAction SilentlyContinue
-foreach ($f in 'install.ps1', 'uninstall.ps1', 'README.md', 'phpserver.ico') { Copy-Item (Join-Path $src $f) $stage }
+foreach ($f in 'install.ps1', 'uninstall.ps1', 'README.md', 'phpserver.ico', 'LICENSE') { Copy-Item (Join-Path $src $f) $stage }
+[IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "$stamp`r`n", (New-Object Text.UTF8Encoding $false))
 
 if ($Offline) {
     Write-Host '==> Indirmeler pakete ekleniyor' -ForegroundColor Cyan
@@ -74,7 +80,7 @@ if ($Installer) {
     if (-not $iscc) { throw 'Inno Setup 6 bulunamadi. Kurmak icin: winget install JRSoftware.InnoSetup' }
     Write-Host '==> Setup.exe derleniyor (Inno Setup)' -ForegroundColor Cyan
     $iss = Join-Path $src 'installer\phpserver.iss'
-    & $iscc /Q "/DSourceDir=$stage" "/DAppVersion=$stamp" "/O$OutDir" $iss
+    & $iscc /Q "/DSourceDir=$stage" "/DAppVersion=$stamp" "/DFileVersion=$stamp.0" "/O$OutDir" $iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup derlemesi basarisiz (kod $LASTEXITCODE)" }
     Remove-Item $stage -Recurse -Force
     $exe = Join-Path $OutDir "phpserver-setup-$stamp.exe"

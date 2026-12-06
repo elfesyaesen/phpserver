@@ -11,6 +11,7 @@ phpserver - yerel PHP gelistirme ortami
 
   phpserver panel                      Yonetim panelini tarayicida ac
   phpserver status                     Durum ozeti
+  phpserver version                    Kurulu phpserver surumu
   phpserver start|stop|restart [apache|mariadb]
   phpserver doctor                     Sorun tespiti (portlar, config, siteler)
   phpserver rebuild                    Apache yapilandirmasini yeniden uret
@@ -70,9 +71,14 @@ $rest = @(if ($args.Count -gt 2) { $args[2..($args.Count - 1)] | ForEach-Object 
 
 try {
     switch ($cmd) {
+        { $_ -in 'version', '--version', '-v' } {
+            $v = Get-PhpserverVersion
+            Write-Host "phpserver $(if ($v) { $v } else { '(surum bilgisi yok)' })"
+        }
         'status' {
             $s = Get-StackStatus
             $c = Get-StackConfig
+            if ($s.Version) { Write-Host "phpserver: $($s.Version)" }
             Write-Host "Apache   : $($s.Apache)  ($($s.ApacheVersion), port $($c.ports.http)/$($c.ports.https))"
             Write-Host "MariaDB  : $($s.MariaDb)  ($($s.MariaDbActive), port $($c.ports.db))"
             Write-Host "PHP      : varsayilan $($s.PhpDefault)  (kurulu: $($s.PhpInstalled -join ', '))"

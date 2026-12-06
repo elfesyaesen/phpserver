@@ -145,10 +145,17 @@ Notlar:
 
 ```powershell
 tools\refresh-manifest.ps1           # resmi kaynaklardan güncel sürümleri manifest'e yazar
-tools\build-package.ps1 -Installer   # dist\phpserver-setup-<tarih>.exe (Inno Setup 6 gerekir)
-tools\build-package.ps1 -Installer -Version 2026.12.06.2   # ayni gun ikinci surum
-tools\build-package.ps1 -Offline     # dist\phpserver-<tarih>-offline.zip (komut satırı kurulumu için)
+tools\build-package.ps1 -Installer   # dist\phpserver-setup-<sürüm>.exe (Inno Setup 6 gerekir)
+tools\build-package.ps1 -Offline     # dist\phpserver-<sürüm>-offline.zip (komut satırı kurulumu için)
 ```
+
+**Sürüm numarası** tek yerden gelir: depodaki `VERSION` dosyası (`büyük.küçük.yama`, ör. `1.0.0`). Yayından önce artırın:
+
+- Hata düzeltmesi → yama: `1.0.0` → `1.0.1`
+- Yeni özellik → küçük: `1.0.1` → `1.1.0`
+- Eski kurulumla uyumsuz değişiklik → büyük: `1.1.0` → `2.0.0`
+
+Yayınlanmış bir numarayla (GitHub'da `v<sürüm>` etiketi varsa) derleme yapılmaz. Yayın etiketi `v1.0.0` biçimindedir. Kurulu sürüm panelin sol alt köşesinde ve `phpserver version` komutunda görünür.
 
 Inno Setup: `winget install JRSoftware.InnoSetup`. Kurulum sihirbazının kaynağı: `installer\phpserver.iss`.
 

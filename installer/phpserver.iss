@@ -10,6 +10,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef FileVersion
+  #define FileVersion AppVersion + ".0"
+#endif
 
 [Setup]
 AppId={{7F794B03-A23E-4584-923C-CD3F41E11722}
@@ -17,6 +20,12 @@ AppName=phpserver
 AppVersion={#AppVersion}
 AppVerName=phpserver {#AppVersion}
 AppPublisher=phpserver
+AppPublisherURL=https://github.com/elfesyaesen/phpserver
+AppUpdatesURL=https://github.com/elfesyaesen/phpserver/releases/latest
+VersionInfoVersion={#FileVersion}
+VersionInfoProductVersion={#FileVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoDescription=phpserver kurulum
 DefaultDirName=C:\phpserver
 DisableDirPage=yes
 DisableProgramGroupPage=yes
