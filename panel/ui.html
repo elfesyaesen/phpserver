@@ -380,7 +380,30 @@ function waitHosts(d, status) {
   }, 2000);
 }
 // ---------------------------------------------------------- yerel ag paylasimi
-const lanUrl = s => (S.lan && S.lan.enabled && s.lanPort && S.lan.ip) ? 'https://' + S.lan.ip + ':' + s.lanPort + '/' : '';
+const lanUrl = s => (S.lan && S.lan.enabled && s.lanShared && s.lanPort && S.lan.ip) ? 'https://' + S.lan.ip + ':' + s.lanPort + '/' : '';
+
+// Port secme penceresi (1024-65535). Dolu/ayrilmis port hatasini sunucu anlasilir sekilde dondurur.
+function portDialog(title, current, onSave) {
+  const input = el('input', { type: 'number', min: '1024', max: '65535', step: '1', required: true, value: current || '', style: 'width:160px' });
+  const form = el('form', { class: 'form', id: 'port-form' },
+    el('div', { class: 'field' }, el('label', {}, 'Port'), input,
+      el('span', { class: 'hint' }, '1024 ile 65535 arasında bir sayı. Yaygın seçimler: 8001-8099. Başka bir programın kullandığı port seçilirse uyarı verilir.')));
+  const d = openDlg({ title, body: form, foot: [
+    btn('Vazgeç', { onclick: () => d.close() }),
+    el('button', { class: 'btn primary', type: 'submit', form: 'port-form' }, 'Kaydet')] });
+  form.addEventListener('submit', e => { e.preventDefault(); if (!form.reportValidity()) return; d.close(); onSave(parseInt(input.value, 10)); });
+  setTimeout(() => { input.focus(); input.select(); }, 50);
+}
+
+function siteLanCell(s) {
+  const sw = el('input', { type: 'checkbox', checked: !!s.lanShared, onchange: e => run('site-lan', { name: s.name, shared: e.target.checked },
+    { ok: s.domain + (e.target.checked ? ' ağda paylaşılıyor' : ' artık paylaşılmıyor'), msg: e.target.checked ? 'Site paylaşılıyor…' : 'Paylaşım kapatılıyor…' }) });
+  return el('div', { style: 'display:flex;align-items:center;gap:10px' },
+    el('label', { class: 'switch', title: 'Bu siteyi yerel ağda paylaş' }, sw, el('span', { class: 'track' })),
+    s.lanPort ? btn(':' + s.lanPort, { cls: 'sm ghost mono', title: 'Portu değiştir',
+      onclick: () => portDialog(s.domain + ' · ağ portu', s.lanPort, port => run('site-lan', { name: s.name, shared: !!s.lanShared, port },
+        { ok: s.domain + ' portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) }) : null);
+}
 function lanCard() {
   const L = S.lan || {};
   const sw = el('input', { type: 'checkbox', checked: !!L.enabled, onchange: e => {
@@ -405,7 +428,13 @@ function lanCard() {
     el('p', { style: 'margin:0 0 6px;font-size:13px;color:var(--muted)' }, 'Diğer cihazda tarayıcıya şu adresi yazın; paylaşılan siteler ve sertifika kurulumu orada listelenir:'),
     el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
       el('a', { class: 'mono', style: 'font-size:18px;font-weight:600', href: L.indexUrl, target: '_blank', rel: 'noopener' }, L.indexUrl.replace(/\/$/, '')),
-      btn('', { cls: 'ghost icon', title: 'Kopyala', onclick: () => copy(L.indexUrl) }, 'copy')),
+      btn('', { cls: 'ghost icon', title: 'Kopyala', onclick: () => copy(L.indexUrl) }, 'copy'),
+      btn('Portu değiştir', { cls: 'sm', onclick: () => portDialog('Liste sayfası portu', L.port, port => run('lan-port', { port }, { ok: 'Liste sayfası portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) })),
+    el('p', { style: 'margin:12px 0 0;font-size:13px' }, (() => {
+      const n = S.sites.filter(s => s.lanShared).length;
+      return n ? n + ' site paylaşılıyor. Hangi sitelerin paylaşılacağını aşağıdaki listeden seçebilir, portlarını değiştirebilirsiniz.'
+               : 'Henüz paylaşılan site yok: aşağıdaki listeden paylaşmak istediğiniz siteleri seçin.';
+    })()),
     L.caFingerprint ? el('p', { style: 'margin:12px 0 0;font-size:12px;color:var(--muted)' }, 'Sertifika parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null));
 }
 
@@ -592,7 +621,8 @@ function renderSites(root) {
       ? emptyState('Henüz site yok', 'Bir site eklediğinizde https://ad.' + S.config.tld + ' adresi, SSL sertifikası ve hosts kaydı otomatik oluşturulur.', 'Yeni site', addSiteDialog)
       : !list.length ? el('div', { class: 'empty' }, el('p', {}, 'Aramayla eşleşen site yok.'))
       : el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:210px' }, 'PHP'), el('th', { style: 'width:1%' }, ''))),
+          el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:210px' }, 'PHP'),
+            S.lan && S.lan.enabled ? el('th', { style: 'width:150px' }, 'Yerel ağ') : null, el('th', { style: 'width:1%' }, ''))),
           el('tbody', {}, list.map(s => el('tr', {},
             el('td', {}, el('a', { class: 'site-name', href: siteUrl(s), target: '_blank', rel: 'noopener' }, s.domain),
               s.hostsOk === false ? el('button', { class: 'pill warn', style: 'margin-left:8px;cursor:pointer', title: 'Yönetici izni ver', onclick: hostsDialog }, 'İzin bekliyor') : null,
@@ -600,6 +630,7 @@ function renderSites(root) {
               lanUrl(s) ? el('span', { class: 'sub mono' }, 'Ağ: ', el('a', { href: lanUrl(s), target: '_blank', rel: 'noopener' }, lanUrl(s).replace(/\/$/, '')),
                 ' ', el('button', { class: 'btn ghost icon', style: 'padding:2px;vertical-align:middle', title: 'Ağ adresini kopyala', onclick: () => copy(lanUrl(s)) }, icon('copy'))) : null),
             el('td', {}, el('select', { onchange: e => run('site-php', { name: s.name, branch: e.target.value }, { ok: s.domain + ' → PHP ' + (e.target.value === 'default' ? S.config.phpDefault + ' (varsayılan)' : e.target.value), msg: 'PHP sürümü değiştiriliyor…' }) }, phpOptions(s.php))),
+            S.lan && S.lan.enabled ? el('td', {}, siteLanCell(s)) : null,
             el('td', { class: 'actions' },
               el('a', { class: 'btn ghost icon', href: siteUrl(s), target: '_blank', rel: 'noopener', title: 'Tarayıcıda aç' }, icon('ext')),
               btn('', { cls: 'ghost icon', title: 'Klasör yolunu kopyala', onclick: () => copy(s.path) }, 'copy'),

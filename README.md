@@ -99,14 +99,17 @@ Komut satırından da yapabilirsiniz: `phpserver update`.
 ## Yerel ağda paylaşım (telefon, tablet, başka bilgisayar)
 
 1. Panelde **Siteler** sayfasındaki **Yerel ağda paylaşım** anahtarını açın.
-2. Diğer cihazda tarayıcıya panelde yazan adresi girin (ör. `http://192.168.1.30:8000`). Paylaşılan siteler orada listelenir.
-3. Her site kendi portunda HTTPS ile açılır: `https://192.168.1.30:8001`, `https://192.168.1.30:8002`...
+2. Site listesinde çıkan **Yerel ağ** sütunundan paylaşmak istediğiniz siteleri seçin. Seçmediğiniz siteler ağa açılmaz; yeni eklenen siteler de siz seçene kadar paylaşılmaz.
+3. Diğer cihazda tarayıcıya panelde yazan adresi girin (ör. `http://192.168.1.30:8000`). Paylaşılan siteler orada listelenir.
+4. Her site kendi portunda HTTPS ile açılır: `https://192.168.1.30:8001`, `https://192.168.1.30:8002`...
+
+- **Portu kendiniz seçebilirsiniz:** Site satırındaki port düğmesine (`:8001`) tıklayıp 1024-65535 arasında bir sayı girin. Liste sayfasının portu (8000) da kartındaki **Portu değiştir** düğmesiyle değişir. Seçilen port başka bir program, başka bir site ya da phpserver'ın kendisi tarafından kullanılıyorsa panel bunu söyler.
 
 - **"Bağlantınız gizli değil" uyarısı:** Diğer cihaz phpserver sertifikasını tanımaz. Liste sayfasındaki **Sertifikayı indir** bağlantısından bir kez kurun (Android, iPhone, Windows, macOS adımları sayfada yazıyor) ya da uyarıda **Gelişmiş → Devam et** deyin.
 - **Diğer cihaz bağlanamıyorsa:** Windows ağınızı "Genel" olarak işaretlemiş olabilir; panel bunu gösterir. Ev, okul ya da ofis ağındaysanız **Özel ağ yap** düğmesine basın. Kafe gibi ortak ağlarda paylaşımı açmayın.
 - Sadece siteler paylaşılır; **veritabanı ve panel bu bilgisayarda kalır**. Sitelerin portları kalıcıdır, paylaşımı kapatıp açınca değişmez.
 - Bilgisayarın IP adresi değişirse sertifikalar otomatik yenilenir.
-- Komut satırı: `phpserver lan on | off | status | private`
+- Komut satırı: `phpserver lan on | off | status | private | port <port>`, `phpserver site lan <ad> on [port] | off`
 
 ## Xdebug (adım adım hata ayıklama)
 

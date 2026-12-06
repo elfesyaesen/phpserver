@@ -103,6 +103,15 @@ function utf8_from_oem(string $s): string
     return preg_replace('/[\x80-\xFF]/', '?', $s);
 }
 
+function need_port(array $in): int
+{
+    $p = filter_var($in['port'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1024, 'max_range' => 65535]]);
+    if ($p === false) {
+        throw new InvalidArgumentException('Port 1024 ile 65535 arasinda bir sayi olmali (ornek: 8001)');
+    }
+    return $p;
+}
+
 function need(array $in, string $key, string $pattern, string $label): string
 {
     $v = (string) ($in[$key] ?? '');
@@ -165,6 +174,16 @@ function api(string $action, array $in): array
 
         case 'lan-private':
             return ps(['lan', 'private']);
+
+        case 'lan-port':
+            return ps(['lan', 'port', (string) need_port($in)]);
+
+        case 'site-lan':
+            $args = ['site', 'lan', need($in, 'name', RE_NAME, 'site adi'), empty($in['shared']) ? 'off' : 'on'];
+            if (($in['port'] ?? '') !== '' && ($in['port'] ?? null) !== null) {
+                $args[] = (string) need_port($in);
+            }
+            return ps($args);
 
         case 'doctor':
             return ps(['doctor']);

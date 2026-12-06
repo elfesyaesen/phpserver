@@ -16,6 +16,9 @@ phpserver - yerel PHP gelistirme ortami
   phpserver rebuild                    Apache yapilandirmasini yeniden uret
   phpserver lan on|off|status          Siteleri yerel agdaki cihazlarla paylas (https://IP:port)
   phpserver lan private                Bu agi 'Ozel' olarak isaretle (paylasim icin gerekli)
+  phpserver lan port <8000>            Paylasim liste sayfasinin portu
+  phpserver site lan <ad> on [port]    Siteyi agda paylas (istege bagli port: 1024-65535)
+  phpserver site lan <ad> off          Sitenin paylasimini kapat
   phpserver hosts sync                 hosts kayitlarini site listesine gore esitle
   phpserver tld [local]                Alan adi uzantisini goster/degistir (tum siteler)
 
@@ -86,16 +89,23 @@ try {
                 'on' { Enable-Lan }
                 'off' { Disable-Lan }
                 'private' { Set-NetworksPrivate }
+                'port' {
+                    if (-not $rest -or $rest[0] -notmatch '^\d+$') { throw 'Kullanim: phpserver lan port <8000>' }
+                    Set-LanIndexPort ([int]$rest[0])
+                }
                 { $_ -in '', 'status' } {
                     $l = Get-LanState (Get-StackConfig)
                     if (-not $l.enabled) { Write-Host 'Yerel ag paylasimi kapali. Acmak icin: phpserver lan on' }
                     else {
                         Write-Host "Yerel ag paylasimi acik: $($l.indexUrl)"
-                        foreach ($s in Get-Sites) { Write-Host "  $($s.domain)  ->  https://$($l.ip):$($s.lanPort)" }
+                        foreach ($s in Get-Sites) {
+                            if (Test-SiteLanShared $s) { Write-Host "  $($s.domain)  ->  https://$($l.ip):$($s.lanPort)" }
+                            else { Write-Host "  $($s.domain)  (paylasilmiyor)" }
+                        }
                         foreach ($n in $l.publicNetworks) { Write-Warn "'$($n.name)' agi Genel olarak isaretli; diger cihazlar baglanamaz (phpserver lan private)" }
                     }
                 }
-                default { throw 'Kullanim: phpserver lan on|off|status|private' }
+                default { throw 'Kullanim: phpserver lan on|off|status|private|port <port>' }
             }
         }
         'hosts' {
@@ -153,6 +163,13 @@ try {
                 }
                 'php' { if ($rest.Count -lt 2) { throw 'Kullanim: phpserver site php <ad> <surum|default>' }; Set-SitePhp $rest[0] $rest[1] }
                 'remove' { if (-not $rest) { throw 'Kullanim: phpserver site remove <ad>' }; Remove-Site $rest[0] }
+                'lan' {
+                    $usage = 'Kullanim: phpserver site lan <ad> on [port] | off'
+                    if ($rest.Count -lt 2 -or @('on', 'off') -notcontains $rest[1]) { throw $usage }
+                    $port = 0
+                    if ($rest.Count -ge 3) { if ($rest[2] -notmatch '^\d+$') { throw $usage }; $port = [int]$rest[2] }
+                    Set-SiteLan $rest[0] ($rest[1] -eq 'on') $port
+                }
                 default { Show-Help }
             }
         }

@@ -422,7 +422,7 @@ function Build-ApacheConfig {
         $v.PHP_CGI = Get-PhpCgiPath $branch
         $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
         $conf = Expand-Template (Get-Template 'vhost.conf.tpl') $v
-        if ($lanOn -and $s.PSObject.Properties.Name -contains 'lanPort') {
+        if ($lanOn -and (Test-SiteLanShared $s)) {
             $v.LAN_PORT = $s.lanPort
             $v.LAN_IP = @((Get-LanSettings $c).ips)[0]
             $conf += "`r`n" + (Expand-Template (Get-Template 'vhost-lan.conf.tpl') $v)
@@ -825,10 +825,65 @@ function Get-LanAddresses {
     @($primary + $all | Select-Object -Unique)
 }
 
+function Test-SiteLanShared($Site) {
+    ($Site.PSObject.Properties.Name -contains 'lanShared') -and [bool]$Site.lanShared -and ($Site.PSObject.Properties.Name -contains 'lanPort')
+}
+
+# Liste sayfasi + paylasilan sitelerin portlari
 function Get-LanPorts($Config) {
     $ports = @((Get-LanSettings $Config).port)
-    foreach ($s in @(Get-Sites)) { if ($s.PSObject.Properties.Name -contains 'lanPort') { $ports += [int]$s.lanPort } }
+    foreach ($s in @(Get-Sites)) { if (Test-SiteLanShared $s) { $ports += [int]$s.lanPort } }
     @($ports | Select-Object -Unique)
+}
+
+# Port kullanilabilir mi? Uygun degilse anlasilir bir hata firlatir.
+# $ExceptSite: portu degistirilen sitenin kendisi; $ForIndex: liste sayfasinin portu degistiriliyor
+function Assert-LanPortFree($Config, [int]$Port, [string]$ExceptSite = '', [switch]$ForIndex) {
+    if ($Port -lt 1024 -or $Port -gt 65535) { throw "Port $Port gecersiz. 1024 ile 65535 arasinda bir sayi secin (ornek: 8001)." }
+    $reserved = @{ ([int]$Config.ports.http) = 'phpserver HTTP'; ([int]$Config.ports.https) = 'phpserver HTTPS'; ([int]$Config.ports.db) = 'MariaDB'; ([int]$Config.ports.panel) = 'phpserver paneli' }
+    if (-not $ForIndex) { $reserved[(Get-LanSettings $Config).port] = 'paylasim liste sayfasi' }
+    if ($reserved.ContainsKey($Port)) { throw "Port $Port $($reserved[$Port]) tarafindan kullaniliyor, baska bir port secin." }
+    foreach ($s in @(Get-Sites)) {
+        if ($s.name -eq $ExceptSite) { continue }
+        if (($s.PSObject.Properties.Name -contains 'lanPort') -and [int]$s.lanPort -eq $Port) { throw "Port $Port $($s.domain) sitesine ait, baska bir port secin." }
+    }
+    if (-not (Test-PortAvailable $Port)) {
+        $o = Get-PortOwner $Port
+        throw "Port $Port bu bilgisayarda baska bir program tarafindan kullaniliyor ($($o.Name)), baska bir port secin."
+    }
+}
+
+# Bir siteyi agda paylasir / paylasimi kapatir; istenirse portunu degistirir
+function Set-SiteLan([string]$Name, [bool]$Shared, [int]$Port = 0) {
+    Assert-Admin
+    $c = Get-StackConfig
+    $s = Get-Site $Name
+    if ($Port) {
+        Assert-LanPortFree $c $Port $s.name
+        $s | Add-Member -NotePropertyName lanPort -NotePropertyValue $Port -Force
+    }
+    $s | Add-Member -NotePropertyName lanShared -NotePropertyValue $Shared -Force
+    Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
+    if (-not ($s.PSObject.Properties.Name -contains 'lanPort')) { Initialize-LanPorts $c; $s = Get-Site $Name }
+    if (Test-LanEnabled $c) {
+        if ($Shared) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
+        Update-Apache
+    }
+    $ip = @((Get-LanSettings $c).ips)[0]
+    if (-not $Shared) { Write-Ok "$($s.domain) yerel agda paylasilmiyor" }
+    elseif (Test-LanEnabled $c) { Write-Ok "$($s.domain) yerel agda paylasiliyor: https://${ip}:$($s.lanPort)" }
+    else { Write-Ok "$($s.domain) paylasima eklendi (port $($s.lanPort)). Yerel ag paylasimi acilinca yayina girer." }
+}
+
+function Set-LanIndexPort([int]$Port) {
+    Assert-Admin
+    $c = Get-StackConfig
+    Assert-LanPortFree $c $Port -ForIndex
+    $lan = Get-LanSettings $c
+    $lan.port = $Port
+    Save-LanSettings $c $lan
+    if (Test-LanEnabled $c) { Update-Apache }
+    Write-Ok "Paylasim liste sayfasi portu: $Port"
 }
 
 # Portu olmayan sitelere kalici bir port verir (8001'den baslayarak; dolu portlari atlar)
@@ -922,7 +977,9 @@ function Enable-Lan {
     foreach ($s in @(Get-Sites)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
     Update-Apache
     Write-Ok "Yerel ag paylasimi acik: http://$($lan.ips[0]):$($lan.port)"
-    foreach ($s in @(Get-Sites)) { Write-Info "$($s.domain)  ->  https://$($lan.ips[0]):$($s.lanPort)" }
+    $shared = @(Get-Sites | Where-Object { Test-SiteLanShared $_ })
+    foreach ($s in $shared) { Write-Info "$($s.domain)  ->  https://$($lan.ips[0]):$($s.lanPort)" }
+    if (-not $shared.Count) { Write-Info "Henuz paylasilan site yok. Panelde siteler listesinden ya da 'phpserver site lan <ad> on' ile secin." }
     if (@(Get-PublicNetworks).Count) { Write-Warn "Ag baglantiniz 'Genel' olarak isaretli; diger cihazlar baglanamaz. Panelden 'Ozel ag yap' ile duzeltebilirsiniz." }
 }
 

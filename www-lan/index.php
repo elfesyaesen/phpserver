@@ -13,7 +13,7 @@ if (!preg_match('/^[0-9a-zA-Z.\-\[\]:]+$/', $ip)) {
 $sites = [];
 foreach (glob($root . '/config/sites/*.json') ?: [] as $f) {
     $s = json_decode((string) file_get_contents($f), true);
-    if (is_array($s) && !empty($s['lanPort'])) {
+    if (is_array($s) && !empty($s['lanPort']) && !empty($s['lanShared'])) {
         $sites[] = ['name' => (string) $s['name'], 'domain' => (string) $s['domain'], 'port' => (int) $s['lanPort']];
     }
 }
