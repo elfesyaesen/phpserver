@@ -14,6 +14,8 @@ phpserver - yerel PHP gelistirme ortami
   phpserver start|stop|restart [apache|mariadb]
   phpserver doctor                     Sorun tespiti (portlar, config, siteler)
   phpserver rebuild                    Apache yapilandirmasini yeniden uret
+  phpserver lan on|off|status          Siteleri yerel agdaki cihazlarla paylas (https://IP:port)
+  phpserver lan private                Bu agi 'Ozel' olarak isaretle (paylasim icin gerekli)
   phpserver hosts sync                 hosts kayitlarini site listesine gore esitle
   phpserver tld [local]                Alan adi uzantisini goster/degistir (tum siteler)
 
@@ -79,6 +81,23 @@ try {
         'restart' { foreach ($x in Get-Components $sub) { Stop-Component $x; Start-Component $x } }
         'rebuild' { Update-Apache; Write-Ok 'Yapilandirma yeniden uretildi' }
         'doctor' { Invoke-Doctor }
+        'lan' {
+            switch ($sub) {
+                'on' { Enable-Lan }
+                'off' { Disable-Lan }
+                'private' { Set-NetworksPrivate }
+                { $_ -in '', 'status' } {
+                    $l = Get-LanState (Get-StackConfig)
+                    if (-not $l.enabled) { Write-Host 'Yerel ag paylasimi kapali. Acmak icin: phpserver lan on' }
+                    else {
+                        Write-Host "Yerel ag paylasimi acik: $($l.indexUrl)"
+                        foreach ($s in Get-Sites) { Write-Host "  $($s.domain)  ->  https://$($l.ip):$($s.lanPort)" }
+                        foreach ($n in $l.publicNetworks) { Write-Warn "'$($n.name)' agi Genel olarak isaretli; diger cihazlar baglanamaz (phpserver lan private)" }
+                    }
+                }
+                default { throw 'Kullanim: phpserver lan on|off|status|private' }
+            }
+        }
         'hosts' {
             if ($sub -ne 'sync') { throw 'Kullanim: phpserver hosts sync' }
             Sync-Hosts

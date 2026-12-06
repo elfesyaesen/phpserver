@@ -35,6 +35,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.Executa
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Remove-Item (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\phpserver Panel.url') -Force -ErrorAction SilentlyContinue
 Unregister-HostsProtocol
+Get-NetFirewallRule -Group 'phpserver' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 Write-Ok 'Panel gorevi kaldirildi'
 
 Write-Step 'hosts'

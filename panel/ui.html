@@ -379,6 +379,36 @@ function waitHosts(d, status) {
     } catch (e) { /* panel mesgul */ }
   }, 2000);
 }
+// ---------------------------------------------------------- yerel ag paylasimi
+const lanUrl = s => (S.lan && S.lan.enabled && s.lanPort && S.lan.ip) ? 'https://' + S.lan.ip + ':' + s.lanPort + '/' : '';
+function lanCard() {
+  const L = S.lan || {};
+  const sw = el('input', { type: 'checkbox', checked: !!L.enabled, onchange: e => {
+    const on = e.target.checked;
+    if (on) {
+      e.target.checked = false;
+      confirmDlg('Siteler yerel ağda paylaşılsın mı?',
+        'Aynı ağdaki (Wi-Fi / ofis ağı) herkes sitelerinizi açabilir. Veritabanı ve bu panel paylaşılmaz. Sadece güvendiğiniz ağlarda açın; işiniz bitince kapatın.',
+        'Paylaş', () => run('lan', { on: true }, { ok: 'Yerel ağ paylaşımı açıldı', msg: 'Siteler ağda paylaşılıyor…' }));
+    } else run('lan', { on: false }, { ok: 'Paylaşım kapatıldı', msg: 'Paylaşım kapatılıyor…' });
+  } });
+  const head = el('div', { class: 'card-h' }, el('h2', {}, 'Yerel ağda paylaşım'),
+    el('div', { class: 'right' }, el('label', { class: 'switch', title: 'Yerel ağda paylaş' }, sw, el('span', { class: 'track' }),
+      el('span', { style: 'font-size:13px;color:var(--muted)' }, L.enabled ? 'Açık' : 'Kapalı'))));
+  if (!L.enabled) return el('div', { class: 'card' }, head, el('div', { class: 'card-b' },
+    el('p', { style: 'margin:0;color:var(--muted);font-size:13px' }, 'Açarsanız telefon, tablet veya başka bir bilgisayardan sitelerinize aynı ağ üzerinden erişebilirsiniz. Her site kendi portunda HTTPS ile açılır.')));
+  const pub = (L.publicNetworks || []);
+  return el('div', { class: 'card' }, head, el('div', { class: 'card-b' },
+    pub.length ? el('div', { class: 'banner', style: 'margin-bottom:14px' }, icon('alert'),
+      el('span', {}, '“' + pub.map(n => n.name).join(', ') + '” ağı Genel olarak işaretli; diğer cihazlar bağlanamaz. Ev, okul veya ofis ağındaysanız Özel yapın.'),
+      btn('Özel ağ yap', { cls: 'sm primary', onclick: () => run('lan-private', {}, { ok: 'Ağ Özel olarak işaretlendi', msg: 'Ağ ayarı değiştiriliyor…' }) })) : null,
+    el('p', { style: 'margin:0 0 6px;font-size:13px;color:var(--muted)' }, 'Diğer cihazda tarayıcıya şu adresi yazın; paylaşılan siteler ve sertifika kurulumu orada listelenir:'),
+    el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
+      el('a', { class: 'mono', style: 'font-size:18px;font-weight:600', href: L.indexUrl, target: '_blank', rel: 'noopener' }, L.indexUrl.replace(/\/$/, '')),
+      btn('', { cls: 'ghost icon', title: 'Kopyala', onclick: () => copy(L.indexUrl) }, 'copy')),
+    L.caFingerprint ? el('p', { style: 'margin:12px 0 0;font-size:12px;color:var(--muted)' }, 'Sertifika parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null));
+}
+
 function hostsBanner() {
   return S.hostsPending ? el('div', { class: 'banner' }, icon('alert'),
     el('span', {}, 'Bazı site adreslerinin açılması için yönetici izni gerekiyor.'),
@@ -556,7 +586,7 @@ function renderSites(root) {
   const search = el('input', { type: 'search', id: 'site-search', placeholder: 'Site ara…', value: siteFilter, style: 'width:240px',
     oninput: e => { siteFilter = e.target.value.toLowerCase(); renderSites(root); } });
   const list = S.sites.filter(s => !siteFilter || s.domain.includes(siteFilter) || s.docroot.toLowerCase().includes(siteFilter));
-  setKids(root, hostsBanner(), el('div', { class: 'card' },
+  setKids(root, hostsBanner(), lanCard(), el('div', { class: 'card' },
     el('div', { class: 'card-h' }, el('h2', {}, S.sites.length + ' site'), el('div', { class: 'right' }, search)),
     !S.sites.length
       ? emptyState('Henüz site yok', 'Bir site eklediğinizde https://ad.' + S.config.tld + ' adresi, SSL sertifikası ve hosts kaydı otomatik oluşturulur.', 'Yeni site', addSiteDialog)
@@ -566,7 +596,9 @@ function renderSites(root) {
           el('tbody', {}, list.map(s => el('tr', {},
             el('td', {}, el('a', { class: 'site-name', href: siteUrl(s), target: '_blank', rel: 'noopener' }, s.domain),
               s.hostsOk === false ? el('button', { class: 'pill warn', style: 'margin-left:8px;cursor:pointer', title: 'Yönetici izni ver', onclick: hostsDialog }, 'İzin bekliyor') : null,
-              el('span', { class: 'sub mono' }, s.docroot)),
+              el('span', { class: 'sub mono' }, s.docroot),
+              lanUrl(s) ? el('span', { class: 'sub mono' }, 'Ağ: ', el('a', { href: lanUrl(s), target: '_blank', rel: 'noopener' }, lanUrl(s).replace(/\/$/, '')),
+                ' ', el('button', { class: 'btn ghost icon', style: 'padding:2px;vertical-align:middle', title: 'Ağ adresini kopyala', onclick: () => copy(lanUrl(s)) }, icon('copy'))) : null),
             el('td', {}, el('select', { onchange: e => run('site-php', { name: s.name, branch: e.target.value }, { ok: s.domain + ' → PHP ' + (e.target.value === 'default' ? S.config.phpDefault + ' (varsayılan)' : e.target.value), msg: 'PHP sürümü değiştiriliyor…' }) }, phpOptions(s.php))),
             el('td', { class: 'actions' },
               el('a', { class: 'btn ghost icon', href: siteUrl(s), target: '_blank', rel: 'noopener', title: 'Tarayıcıda aç' }, icon('ext')),

@@ -160,6 +160,12 @@ function api(string $action, array $in): array
         case 'db-use':
             return ps(['db', 'use', need($in, 'branch', RE_BRANCH, 'surum')]);
 
+        case 'lan':
+            return ps(['lan', empty($in['on']) ? 'off' : 'on']);
+
+        case 'lan-private':
+            return ps(['lan', 'private']);
+
         case 'doctor':
             return ps(['doctor']);
 

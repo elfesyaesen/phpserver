@@ -47,7 +47,7 @@ $Root = [IO.Path]::GetFullPath($Root)
 Say "Paket dosyalari: $Root"
 New-Item -ItemType Directory -Force $Root | Out-Null
 if ($pkg.TrimEnd('\') -ne $Root.TrimEnd('\')) {
-    foreach ($d in 'bin', 'core', 'templates', 'manifest', 'tools', 'www', 'panel') {
+    foreach ($d in 'bin', 'core', 'templates', 'manifest', 'tools', 'www', 'www-lan', 'panel') {
         $src = Join-Path $pkg $d
         if (Test-Path $src) {
             New-Item -ItemType Directory -Force (Join-Path $Root $d) | Out-Null
@@ -142,6 +142,7 @@ foreach ($e in $manifest.mariadb) { Install-MariaDb $e }
 Say 'Apache yapilandirmasi'
 Build-ApacheConfig
 Test-ApacheConfig | Out-Null
+if (Test-LanEnabled $cfg) { Publish-LanCa; Update-LanFirewall }
 Write-Ok 'httpd -t basarili'
 
 # Yeniden kurulumda (ya da kaldirip tekrar kurunca) mevcut sitelerin hosts kayitlarini geri ekle

@@ -360,6 +360,9 @@ function Get-ListenLines($Config) {
         if ($Config.listen -eq 'all') { $lines += "Listen $p" }
         else { $lines += "Listen 127.0.0.1:$p"; $lines += "Listen [::1]:$p" }
     }
+    if (Test-LanEnabled $Config) {
+        foreach ($p in Get-LanPorts $Config) { $lines += "Listen 0.0.0.0:$p" }
+    }
     $lines -join "`r`n"
 }
 
@@ -392,12 +395,22 @@ function Build-ApacheConfig {
     New-Dir $sitesDir
     Get-ChildItem -LiteralPath $sitesDir -Filter '*.conf' | Remove-Item -Force
 
+    $lanOn = Test-LanEnabled $c
+    if ($lanOn) { Initialize-LanPorts $c }
+    $vars.LISTEN = Get-ListenLines $c
+    Write-TextFile (Get-HttpdConf) (Expand-Template (Get-Template 'httpd.conf.tpl') $vars)
+
     $common = @{ ROOT = $root; HTTP_PORT = $c.ports.http; HTTPS_PORT = $c.ports.https }
 
     $v = $common.Clone()
     $v.PHP_CGI = Get-PhpCgiPath (Resolve-SitePhp $null $c)
     $v.PHP = $c.phpDefault
     Write-TextFile (Join-Path $sitesDir '000-localhost.conf') (Expand-Template (Get-Template 'vhost-localhost.conf.tpl') $v)
+    if ($lanOn) {
+        $v.LAN_PORT = (Get-LanSettings $c).port
+        New-Dir (Join-Root 'www-lan')
+        Write-TextFile (Join-Path $sitesDir '001-lan-index.conf') (Expand-Template (Get-Template 'vhost-lan-index.conf.tpl') $v)
+    }
 
     foreach ($s in Get-Sites) {
         $branch = Resolve-SitePhp $s $c
@@ -408,7 +421,13 @@ function Build-ApacheConfig {
         $v.PHP = $branch
         $v.PHP_CGI = Get-PhpCgiPath $branch
         $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
-        Write-TextFile (Join-Path $sitesDir "$($s.name).conf") (Expand-Template (Get-Template 'vhost.conf.tpl') $v)
+        $conf = Expand-Template (Get-Template 'vhost.conf.tpl') $v
+        if ($lanOn -and $s.PSObject.Properties.Name -contains 'lanPort') {
+            $v.LAN_PORT = $s.lanPort
+            $v.LAN_IP = @((Get-LanSettings $c).ips)[0]
+            $conf += "`r`n" + (Expand-Template (Get-Template 'vhost-lan.conf.tpl') $v)
+        }
+        Write-TextFile (Join-Path $sitesDir "$($s.name).conf") $conf
     }
 }
 
@@ -710,6 +729,7 @@ function Stop-Component([string]$Component) {
 function Update-Apache {
     Build-ApacheConfig
     Test-ApacheConfig | Out-Null
+    Update-LanFirewall
     if ((Get-ComponentState 'apache') -ne 'calisiyor') { return }
     $c = Get-StackConfig
     if ($c.mode -eq 'service') {
@@ -733,6 +753,10 @@ function Get-SitesWithHosts {
 
 function Get-StackState {
     $c = Get-StackConfig
+    if (Test-LanEnabled $c) {
+        # bilgisayarin ag IP'si degistiyse (DHCP) sertifikalar yeni IP ile yenilenir
+        try { if (Sync-LanAddresses) { $c = Get-StackConfig } } catch { }
+    }
     [pscustomobject]@{
         config  = $c
         apache  = [pscustomobject]@{
@@ -758,7 +782,171 @@ function Get-StackState {
         # Not: [string] sart; PS 5.1 bos sonucu JSON'da null yerine [] yazar
         sites   = @(Get-SitesWithHosts)
         hostsPending = [bool](Test-HostsPending)
+        lan     = (Get-LanState $c)
         updates = (Get-CachedUpdateInfo)
+    }
+}
+
+# ---------------------------------------------------------------- yerel ag paylasimi
+# Acikken her site kendi portunda (8001, 8002...) HTTPS ile agdaki cihazlara acilir; sertifika bilgisayarin
+# ag IP'lerini de kapsar. http://IP:8000 adresinde paylasilan sitelerin listesi ve CA indirme sayfasi vardir.
+# MariaDB ve panel bu bilgisayarda kalir. Guvenlik duvari kurali sadece Ozel/Etki alani aglarinda gecerlidir.
+
+$script:LanFirewallGroup = 'phpserver'
+$script:LanFirewallName = 'phpserver - yerel ag paylasimi'
+
+function Get-LanSettings($Config) {
+    $l = $null
+    if ($Config.PSObject.Properties.Name -contains 'lan') { $l = $Config.lan }
+    [pscustomobject]@{
+        enabled = [bool]($l -and $l.enabled)
+        port    = if ($l -and $l.port) { [int]$l.port } else { 8000 }
+        ips     = if ($l -and $l.ips) { @($l.ips) } else { @() }
+    }
+}
+
+function Test-LanEnabled($Config) { (Get-LanSettings $Config).enabled }
+
+function Save-LanSettings($Config, $Lan) {
+    $Config | Add-Member -NotePropertyName lan -NotePropertyValue ([pscustomobject]@{ enabled = $Lan.enabled; port = $Lan.port; ips = @($Lan.ips) }) -Force
+    Save-StackConfig $Config
+}
+
+function Test-PrivateIPv4([string]$Ip) {
+    $Ip -match '^10\.' -or $Ip -match '^192\.168\.' -or $Ip -match '^172\.(1[6-9]|2\d|3[01])\.'
+}
+
+# Bilgisayarin ozel ag IPv4 adresleri; varsayilan agi (gateway'i olan) en basta
+function Get-LanAddresses {
+    $primary = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
+        ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { Test-PrivateIPv4 $_ })
+    $all = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.AddressState -eq 'Preferred' } |
+        ForEach-Object { $_.IPAddress } | Where-Object { Test-PrivateIPv4 $_ })
+    @($primary + $all | Select-Object -Unique)
+}
+
+function Get-LanPorts($Config) {
+    $ports = @((Get-LanSettings $Config).port)
+    foreach ($s in @(Get-Sites)) { if ($s.PSObject.Properties.Name -contains 'lanPort') { $ports += [int]$s.lanPort } }
+    @($ports | Select-Object -Unique)
+}
+
+# Portu olmayan sitelere kalici bir port verir (8001'den baslayarak; dolu portlari atlar)
+function Initialize-LanPorts($Config) {
+    $lan = Get-LanSettings $Config
+    $used = @([int]$Config.ports.http, [int]$Config.ports.https, [int]$Config.ports.db, [int]$Config.ports.panel, $lan.port)
+    $sites = @(Get-Sites)
+    foreach ($s in $sites) { if ($s.PSObject.Properties.Name -contains 'lanPort') { $used += [int]$s.lanPort } }
+    $next = $lan.port + 1
+    foreach ($s in $sites) {
+        if ($s.PSObject.Properties.Name -contains 'lanPort') { continue }
+        while ($used -contains $next -or -not (Test-PortAvailable $next)) { $next++ }
+        $s | Add-Member -NotePropertyName lanPort -NotePropertyValue $next -Force
+        Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
+        $used += $next
+    }
+}
+
+function Get-SiteCertNames([string]$Domain) {
+    $names = @($Domain, "www.$Domain")
+    $c = Get-StackConfig
+    if (Test-LanEnabled $c) { $names += @((Get-LanSettings $c).ips) }
+    $names
+}
+
+# Liste sayfasindan indirilecek CA sertifikasi (sadece genel sertifika; anahtar asla kopyalanmaz)
+function Publish-LanCa {
+    $pem = Join-Path (Get-MkcertCaRoot) 'rootCA.pem'
+    if (-not (Test-Path $pem)) { return }
+    New-Dir (Join-Root 'www-lan')
+    Copy-Item $pem (Join-Root 'www-lan' 'phpserver-ca.crt') -Force
+}
+
+function Get-LanCaFingerprint {
+    $f = Join-Root 'www-lan' 'phpserver-ca.crt'
+    if (-not (Test-Path $f)) { return '' }
+    $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $f
+    $h = [Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)
+    (($h | ForEach-Object { $_.ToString('X2') }) -join ':')
+}
+
+# Agdaki IP'ler degistiyse kaydeder ve site sertifikalarini yeniler. Degisiklik olduysa $true
+function Sync-LanAddresses([switch]$Force) {
+    $c = Get-StackConfig
+    $lan = Get-LanSettings $c
+    $ips = @(Get-LanAddresses)
+    if (-not $Force -and (($ips -join ',') -eq ($lan.ips -join ','))) { return $false }
+    $lan.ips = $ips
+    Save-LanSettings $c $lan
+    foreach ($s in @(Get-Sites)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
+    Update-Apache
+    $true
+}
+
+function Update-LanFirewall {
+    $c = Get-StackConfig
+    Get-NetFirewallRule -Group $script:LanFirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    if (-not (Test-LanEnabled $c)) { return }
+    New-NetFirewallRule -DisplayName $script:LanFirewallName -Group $script:LanFirewallGroup -Direction Inbound -Action Allow -Protocol TCP `
+        -LocalPort (Get-LanPorts $c | ForEach-Object { [string]$_ }) -Profile Private, Domain | Out-Null
+}
+
+# Etkin ag baglantilari "Genel" olarak mi isaretli? (Genel aglarda kural gecerli olmaz)
+function Get-PublicNetworks {
+    @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' -and $_.IPv4Connectivity -ne 'Disconnected' } |
+        ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; alias = [string]$_.InterfaceAlias; index = [int]$_.InterfaceIndex } })
+}
+
+function Set-NetworksPrivate {
+    Assert-Admin
+    foreach ($n in Get-PublicNetworks) {
+        Set-NetConnectionProfile -InterfaceIndex $n.index -NetworkCategory Private
+        Write-Ok "$($n.name) agi 'Ozel' olarak isaretlendi"
+    }
+}
+
+function Enable-Lan {
+    Assert-Admin
+    $c = Get-StackConfig
+    $lan = Get-LanSettings $c
+    if (-not (Test-PortAvailable $lan.port)) {
+        $o = Get-PortOwner $lan.port
+        throw "Port $($lan.port) baska bir program tarafindan kullaniliyor: $($o.Name). O programi kapatip tekrar deneyin."
+    }
+    $lan.enabled = $true
+    $lan.ips = @(Get-LanAddresses)
+    if (-not $lan.ips.Count) { throw 'Bu bilgisayar bir yerel aga bagli gorunmuyor (ozel IPv4 adresi yok).' }
+    Save-LanSettings $c $lan
+    Publish-LanCa
+    Initialize-LanPorts $c
+    foreach ($s in @(Get-Sites)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
+    Update-Apache
+    Write-Ok "Yerel ag paylasimi acik: http://$($lan.ips[0]):$($lan.port)"
+    foreach ($s in @(Get-Sites)) { Write-Info "$($s.domain)  ->  https://$($lan.ips[0]):$($s.lanPort)" }
+    if (@(Get-PublicNetworks).Count) { Write-Warn "Ag baglantiniz 'Genel' olarak isaretli; diger cihazlar baglanamaz. Panelden 'Ozel ag yap' ile duzeltebilirsiniz." }
+}
+
+function Disable-Lan {
+    Assert-Admin
+    $c = Get-StackConfig
+    $lan = Get-LanSettings $c
+    $lan.enabled = $false
+    Save-LanSettings $c $lan
+    Update-Apache
+    Write-Ok 'Yerel ag paylasimi kapali: siteler sadece bu bilgisayardan acilir'
+}
+
+function Get-LanState($Config) {
+    $lan = Get-LanSettings $Config
+    $ip = if ($lan.ips.Count) { $lan.ips[0] } else { '' }
+    [pscustomobject]@{
+        enabled        = $lan.enabled
+        port           = $lan.port
+        ip             = [string]$ip
+        ips            = @($lan.ips)
+        indexUrl       = if ($ip) { "http://${ip}:$($lan.port)/" } else { '' }
+        publicNetworks = @(if ($lan.enabled) { Get-PublicNetworks })
+        caFingerprint  = if ($lan.enabled) { [string](Get-LanCaFingerprint) } else { '' }
     }
 }
 
@@ -1330,7 +1518,7 @@ function Add-Site {
     }
 
 
-    New-Cert $domain @($domain, "www.$domain")
+    New-Cert $domain (Get-SiteCertNames $domain)
     $site = [ordered]@{
         name    = $Name
         domain  = $domain
@@ -1379,7 +1567,7 @@ function Set-Tld([string]$Tld) {
         $old = $s.domain
         $new = "$($s.name).$Tld"
         if ($old -eq $new) { continue }
-        New-Cert $new @($new, "www.$new")
+        New-Cert $new (Get-SiteCertNames $new)
         foreach ($f in "$old.pem", "$old-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
         $s.domain = $new
         Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s

@@ -96,6 +96,18 @@ Komut satırından da yapabilirsiniz: `phpserver update`.
 - Her bileşen için en fazla iki sürüm (güncel + bir önceki) saklanır; daha eskileri otomatik silinir.
 - Güncelleme sadece aynı dal içinde yapılır (8.5.x → 8.5.y). Yeni bir ana sürüm (ör. PHP 8.7) yeni paketle gelir.
 
+## Yerel ağda paylaşım (telefon, tablet, başka bilgisayar)
+
+1. Panelde **Siteler** sayfasındaki **Yerel ağda paylaşım** anahtarını açın.
+2. Diğer cihazda tarayıcıya panelde yazan adresi girin (ör. `http://192.168.1.30:8000`). Paylaşılan siteler orada listelenir.
+3. Her site kendi portunda HTTPS ile açılır: `https://192.168.1.30:8001`, `https://192.168.1.30:8002`...
+
+- **"Bağlantınız gizli değil" uyarısı:** Diğer cihaz phpserver sertifikasını tanımaz. Liste sayfasındaki **Sertifikayı indir** bağlantısından bir kez kurun (Android, iPhone, Windows, macOS adımları sayfada yazıyor) ya da uyarıda **Gelişmiş → Devam et** deyin.
+- **Diğer cihaz bağlanamıyorsa:** Windows ağınızı "Genel" olarak işaretlemiş olabilir; panel bunu gösterir. Ev, okul ya da ofis ağındaysanız **Özel ağ yap** düğmesine basın. Kafe gibi ortak ağlarda paylaşımı açmayın.
+- Sadece siteler paylaşılır; **veritabanı ve panel bu bilgisayarda kalır**. Sitelerin portları kalıcıdır, paylaşımı kapatıp açınca değişmez.
+- Bilgisayarın IP adresi değişirse sertifikalar otomatik yenilenir.
+- Komut satırı: `phpserver lan on | off | status | private`
+
 ## Xdebug (adım adım hata ayıklama)
 
 1. Panelde **Xdebug** satırında, sitenin kullandığı PHP sürümünün düğmesine basıp açın.
