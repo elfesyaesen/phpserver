@@ -406,11 +406,7 @@ function Build-ApacheConfig {
     $v.PHP_CGI = Get-PhpCgiPath (Resolve-SitePhp $null $c)
     $v.PHP = $c.phpDefault
     Write-TextFile (Join-Path $sitesDir '000-localhost.conf') (Expand-Template (Get-Template 'vhost-localhost.conf.tpl') $v)
-    if ($lanOn) {
-        $v.LAN_PORT = (Get-LanSettings $c).port
-        New-Dir (Join-Root 'www-lan')
-        Write-TextFile (Join-Path $sitesDir '001-lan-index.conf') (Expand-Template (Get-Template 'vhost-lan-index.conf.tpl') $v)
-    }
+
 
     foreach ($s in Get-Sites) {
         $branch = Resolve-SitePhp $s $c
@@ -423,10 +419,9 @@ function Build-ApacheConfig {
         $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
         $conf = Expand-Template (Get-Template 'vhost.conf.tpl') $v
         if ($lanOn -and (Test-SiteLanShared $s)) {
+            # Agda her zaman duz HTTP (HTTPS sadece bu bilgisayarda, https://site.local)
             $v.LAN_PORT = $s.lanPort
-            $v.LAN_IP = @((Get-LanSettings $c).ips)[0]
-            $tpl = if (Test-SiteLanHttps $s) { 'vhost-lan-https.conf.tpl' } else { 'vhost-lan.conf.tpl' }
-            $conf += "`r`n" + (Expand-Template (Get-Template $tpl) $v)
+            $conf += "`r`n" + (Expand-Template (Get-Template 'vhost-lan.conf.tpl') $v)
         }
         Write-TextFile (Join-Path $sitesDir "$($s.name).conf") $conf
     }
@@ -789,13 +784,15 @@ function Get-StackState {
 }
 
 # ---------------------------------------------------------------- yerel ag paylasimi
-# Acikken her site kendi portunda (8001, 8002...) HTTPS ile agdaki cihazlara acilir; sertifika bilgisayarin
-# ag IP'lerini de kapsar. http://IP:8000 adresinde paylasilan sitelerin listesi ve CA indirme sayfasi vardir.
-# MariaDB ve panel bu bilgisayarda kalir. Guvenlik duvari kurali sadece Ozel/Etki alani aglarinda gecerlidir.
+# Acikken secilen siteler kendi portlarinda (8001, 8002...) agdaki cihazlara duz HTTP ile acilir:
+# diger cihazlarda sertifika uyarisi cikmaz, hicbir sey kurulmaz. HTTPS (https://site.local) sadece
+# bu bilgisayarda kullanilir. MariaDB ve panel bu bilgisayarda kalir.
+# Guvenlik duvari kurali sadece Ozel/Etki alani aglarinda ve sadece paylasilan portlar icin gecerlidir.
 
 $script:LanFirewallGroup = 'phpserver'
 $script:LanFirewallName = 'phpserver - yerel ag paylasimi'
 
+# port: otomatik port onerisinin tabani (ilk site 8001 alir)
 function Get-LanSettings($Config) {
     $l = $null
     if ($Config.PSObject.Properties.Name -contains 'lan') { $l = $Config.lan }
@@ -830,47 +827,29 @@ function Test-SiteLanShared($Site) {
     ($Site.PSObject.Properties.Name -contains 'lanShared') -and [bool]$Site.lanShared -and ($Site.PSObject.Properties.Name -contains 'lanPort')
 }
 
-# Agda HTTPS mi? Varsayilan HTTP: diger cihazlarda sertifika uyarisi cikmasin
-function Test-SiteLanHttps($Site) {
-    ($Site.PSObject.Properties.Name -contains 'lanHttps') -and [bool]$Site.lanHttps
-}
+function Get-SiteLanUrl($Site, [string]$Ip) { "http://${Ip}:$($Site.lanPort)" }
 
-function Get-SiteLanUrl($Site, [string]$Ip) {
-    $scheme = if (Test-SiteLanHttps $Site) { 'https' } else { 'http' }
-    "${scheme}://${Ip}:$($Site.lanPort)"
-}
-
-# Agda HTTPS ac/kapat (kamera, konum, PWA gibi ozellikler HTTPS ister; diger cihaza sertifika kurulmalidir)
-function Set-SiteLanHttps([string]$Name, [bool]$On) {
-    Assert-Admin
-    $c = Get-StackConfig
-    $s = Get-Site $Name
-    $s | Add-Member -NotePropertyName lanHttps -NotePropertyValue $On -Force
-    Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
-    if ($On) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
-    if (Test-LanEnabled $c) { Update-Apache }
-    if ($On) { Write-Ok "$($s.domain) agda HTTPS ile acilir. Diger cihazlarda uyari cikmamasi icin liste sayfasindan sertifika kurulmalidir." }
-    else { Write-Ok "$($s.domain) agda HTTP ile acilir (sertifika gerekmez)" }
-}
-
-# Liste sayfasi + paylasilan sitelerin portlari
+# Paylasilan sitelerin portlari
 function Get-LanPorts($Config) {
-    $ports = @((Get-LanSettings $Config).port)
+    $ports = @()
     foreach ($s in @(Get-Sites)) { if (Test-SiteLanShared $s) { $ports += [int]$s.lanPort } }
     @($ports | Select-Object -Unique)
 }
 
 # Port kullanilabilir mi? Uygun degilse anlasilir bir hata firlatir.
-# $ExceptSite: portu degistirilen sitenin kendisi; $ForIndex: liste sayfasinin portu degistiriliyor
-function Assert-LanPortFree($Config, [int]$Port, [string]$ExceptSite = '', [switch]$ForIndex) {
+# $ExceptSite: portu degistirilen sitenin kendisi
+function Assert-LanPortFree($Config, [int]$Port, [string]$ExceptSite = '') {
     if ($Port -lt 1024 -or $Port -gt 65535) { throw "Port $Port gecersiz. 1024 ile 65535 arasinda bir sayi secin (ornek: 8001)." }
     $reserved = @{ ([int]$Config.ports.http) = 'phpserver HTTP'; ([int]$Config.ports.https) = 'phpserver HTTPS'; ([int]$Config.ports.db) = 'MariaDB'; ([int]$Config.ports.panel) = 'phpserver paneli' }
-    if (-not $ForIndex) { $reserved[(Get-LanSettings $Config).port] = 'paylasim liste sayfasi' }
     if ($reserved.ContainsKey($Port)) { throw "Port $Port $($reserved[$Port]) tarafindan kullaniliyor, baska bir port secin." }
     foreach ($s in @(Get-Sites)) {
         if ($s.name -eq $ExceptSite) { continue }
         if (($s.PSObject.Properties.Name -contains 'lanPort') -and [int]$s.lanPort -eq $Port) { throw "Port $Port $($s.domain) sitesine ait, baska bir port secin." }
     }
+    # Sitenin kendi portu zaten Apache'de dinleniyor olabilir; o durumda doluluk kontrolu yapilmaz
+    $own = $null
+    if ($ExceptSite) { $own = Get-Site $ExceptSite }
+    if ($own -and ($own.PSObject.Properties.Name -contains 'lanPort') -and [int]$own.lanPort -eq $Port) { return }
     if (-not (Test-PortAvailable $Port)) {
         $o = Get-PortOwner $Port
         throw "Port $Port bu bilgisayarda baska bir program tarafindan kullaniliyor ($($o.Name)), baska bir port secin."
@@ -887,27 +866,14 @@ function Set-SiteLan([string]$Name, [bool]$Shared, [int]$Port = 0) {
         $s | Add-Member -NotePropertyName lanPort -NotePropertyValue $Port -Force
     }
     $s | Add-Member -NotePropertyName lanShared -NotePropertyValue $Shared -Force
+    if ($s.PSObject.Properties.Name -contains 'lanHttps') { $s.PSObject.Properties.Remove('lanHttps') }
     Write-JsonFile (Join-Root 'config' 'sites' "$($s.name).json") $s
     if (-not ($s.PSObject.Properties.Name -contains 'lanPort')) { Initialize-LanPorts $c; $s = Get-Site $Name }
-    if (Test-LanEnabled $c) {
-        if ($Shared -and (Test-SiteLanHttps $s)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
-        Update-Apache
-    }
+    if (Test-LanEnabled $c) { Update-Apache }
     $ip = @((Get-LanSettings $c).ips)[0]
     if (-not $Shared) { Write-Ok "$($s.domain) yerel agda paylasilmiyor" }
     elseif (Test-LanEnabled $c) { Write-Ok "$($s.domain) yerel agda paylasiliyor: $(Get-SiteLanUrl $s $ip)" }
     else { Write-Ok "$($s.domain) paylasima eklendi (port $($s.lanPort)). Yerel ag paylasimi acilinca yayina girer." }
-}
-
-function Set-LanIndexPort([int]$Port) {
-    Assert-Admin
-    $c = Get-StackConfig
-    Assert-LanPortFree $c $Port -ForIndex
-    $lan = Get-LanSettings $c
-    $lan.port = $Port
-    Save-LanSettings $c $lan
-    if (Test-LanEnabled $c) { Update-Apache }
-    Write-Ok "Paylasim liste sayfasi portu: $Port"
 }
 
 # Portu olmayan sitelere kalici bir port verir (8001'den baslayarak; dolu portlari atlar)
@@ -926,30 +892,10 @@ function Initialize-LanPorts($Config) {
     }
 }
 
-function Get-SiteCertNames([string]$Domain) {
-    $names = @($Domain, "www.$Domain")
-    $c = Get-StackConfig
-    if (Test-LanEnabled $c) { $names += @((Get-LanSettings $c).ips) }
-    $names
-}
+# Site sertifikasi sadece yerel alan adlarini kapsar (HTTPS sadece bu bilgisayarda)
+function Get-SiteCertNames([string]$Domain) { @($Domain, "www.$Domain") }
 
-# Liste sayfasindan indirilecek CA sertifikasi (sadece genel sertifika; anahtar asla kopyalanmaz)
-function Publish-LanCa {
-    $pem = Join-Path (Get-MkcertCaRoot) 'rootCA.pem'
-    if (-not (Test-Path $pem)) { return }
-    New-Dir (Join-Root 'www-lan')
-    Copy-Item $pem (Join-Root 'www-lan' 'phpserver-ca.crt') -Force
-}
-
-function Get-LanCaFingerprint {
-    $f = Join-Root 'www-lan' 'phpserver-ca.crt'
-    if (-not (Test-Path $f)) { return '' }
-    $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $f
-    $h = [Security.Cryptography.SHA256]::Create().ComputeHash($cert.RawData)
-    (($h | ForEach-Object { $_.ToString('X2') }) -join ':')
-}
-
-# Agdaki IP'ler degistiyse kaydeder ve site sertifikalarini yeniler. Degisiklik olduysa $true
+# Agdaki IP'ler degistiyse kaydeder (panelde gosterilen adresler icin). Degisiklik olduysa $true
 function Sync-LanAddresses([switch]$Force) {
     $c = Get-StackConfig
     $lan = Get-LanSettings $c
@@ -957,8 +903,6 @@ function Sync-LanAddresses([switch]$Force) {
     if (-not $Force -and (($ips -join ',') -eq ($lan.ips -join ','))) { return $false }
     $lan.ips = $ips
     Save-LanSettings $c $lan
-    foreach ($s in @(Get-Sites)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
-    Update-Apache
     $true
 }
 
@@ -966,8 +910,10 @@ function Update-LanFirewall {
     $c = Get-StackConfig
     Get-NetFirewallRule -Group $script:LanFirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
     if (-not (Test-LanEnabled $c)) { return }
+    $ports = @(Get-LanPorts $c | ForEach-Object { [string]$_ })
+    if (-not $ports.Count) { return }
     New-NetFirewallRule -DisplayName $script:LanFirewallName -Group $script:LanFirewallGroup -Direction Inbound -Action Allow -Protocol TCP `
-        -LocalPort (Get-LanPorts $c | ForEach-Object { [string]$_ }) -Profile Private, Domain | Out-Null
+        -LocalPort $ports -Profile Private, Domain | Out-Null
 }
 
 # Etkin ag baglantilari "Genel" olarak mi isaretli? (Genel aglarda kural gecerli olmaz)
@@ -988,19 +934,13 @@ function Enable-Lan {
     Assert-Admin
     $c = Get-StackConfig
     $lan = Get-LanSettings $c
-    if (-not (Test-PortAvailable $lan.port)) {
-        $o = Get-PortOwner $lan.port
-        throw "Port $($lan.port) baska bir program tarafindan kullaniliyor: $($o.Name). O programi kapatip tekrar deneyin."
-    }
     $lan.enabled = $true
     $lan.ips = @(Get-LanAddresses)
     if (-not $lan.ips.Count) { throw 'Bu bilgisayar bir yerel aga bagli gorunmuyor (ozel IPv4 adresi yok).' }
     Save-LanSettings $c $lan
-    Publish-LanCa
     Initialize-LanPorts $c
-    foreach ($s in @(Get-Sites)) { New-Cert $s.domain (Get-SiteCertNames $s.domain) }
     Update-Apache
-    Write-Ok "Yerel ag paylasimi acik: http://$($lan.ips[0]):$($lan.port)"
+    Write-Ok "Yerel ag paylasimi acik (bu bilgisayarin ag adresi: $($lan.ips[0]))"
     $shared = @(Get-Sites | Where-Object { Test-SiteLanShared $_ })
     foreach ($s in $shared) { Write-Info "$($s.domain)  ->  $(Get-SiteLanUrl $s $lan.ips[0])" }
     if (-not $shared.Count) { Write-Info "Henuz paylasilan site yok. Panelde siteler listesinden ya da 'phpserver site lan <ad> on' ile secin." }
@@ -1022,13 +962,9 @@ function Get-LanState($Config) {
     $ip = if ($lan.ips.Count) { $lan.ips[0] } else { '' }
     [pscustomobject]@{
         enabled        = $lan.enabled
-        port           = $lan.port
         ip             = [string]$ip
         ips            = @($lan.ips)
-        indexUrl       = if ($ip) { "http://${ip}:$($lan.port)/" } else { '' }
         publicNetworks = @(if ($lan.enabled) { Get-PublicNetworks })
-        caFingerprint  = if ($lan.enabled) { [string](Get-LanCaFingerprint) } else { '' }
-        anyHttps       = [bool](@(Get-Sites | Where-Object { (Test-SiteLanShared $_) -and (Test-SiteLanHttps $_) }).Count)
     }
 }
 

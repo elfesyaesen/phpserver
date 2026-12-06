@@ -14,12 +14,10 @@ phpserver - yerel PHP gelistirme ortami
   phpserver start|stop|restart [apache|mariadb]
   phpserver doctor                     Sorun tespiti (portlar, config, siteler)
   phpserver rebuild                    Apache yapilandirmasini yeniden uret
-  phpserver lan on|off|status          Siteleri yerel agdaki cihazlarla paylas (https://IP:port)
+  phpserver lan on|off|status          Siteleri yerel agdaki cihazlarla paylas (http://IP:port)
   phpserver lan private                Bu agi 'Ozel' olarak isaretle (paylasim icin gerekli)
-  phpserver lan port <8000>            Paylasim liste sayfasinin portu
   phpserver site lan <ad> on [port]    Siteyi agda paylas (istege bagli port: 1024-65535)
   phpserver site lan <ad> off          Sitenin paylasimini kapat
-  phpserver site lan <ad> https on|off Agda HTTPS (varsayilan HTTP; HTTPS icin diger cihaza sertifika kurulur)
   phpserver hosts sync                 hosts kayitlarini site listesine gore esitle
   phpserver tld [local]                Alan adi uzantisini goster/degistir (tum siteler)
 
@@ -90,15 +88,11 @@ try {
                 'on' { Enable-Lan }
                 'off' { Disable-Lan }
                 'private' { Set-NetworksPrivate }
-                'port' {
-                    if (-not $rest -or $rest[0] -notmatch '^\d+$') { throw 'Kullanim: phpserver lan port <8000>' }
-                    Set-LanIndexPort ([int]$rest[0])
-                }
                 { $_ -in '', 'status' } {
                     $l = Get-LanState (Get-StackConfig)
                     if (-not $l.enabled) { Write-Host 'Yerel ag paylasimi kapali. Acmak icin: phpserver lan on' }
                     else {
-                        Write-Host "Yerel ag paylasimi acik: $($l.indexUrl)"
+                        Write-Host "Yerel ag paylasimi acik (bu bilgisayarin ag adresi: $($l.ip))"
                         foreach ($s in Get-Sites) {
                             if (Test-SiteLanShared $s) { Write-Host "  $($s.domain)  ->  $(Get-SiteLanUrl $s $l.ip)" }
                             else { Write-Host "  $($s.domain)  (paylasilmiyor)" }
@@ -106,7 +100,7 @@ try {
                         foreach ($n in $l.publicNetworks) { Write-Warn "'$($n.name)' agi Genel olarak isaretli; diger cihazlar baglanamaz (phpserver lan private)" }
                     }
                 }
-                default { throw 'Kullanim: phpserver lan on|off|status|private|port <port>' }
+                default { throw 'Kullanim: phpserver lan on|off|status|private' }
             }
         }
         'hosts' {
@@ -165,12 +159,7 @@ try {
                 'php' { if ($rest.Count -lt 2) { throw 'Kullanim: phpserver site php <ad> <surum|default>' }; Set-SitePhp $rest[0] $rest[1] }
                 'remove' { if (-not $rest) { throw 'Kullanim: phpserver site remove <ad>' }; Remove-Site $rest[0] }
                 'lan' {
-                    $usage = 'Kullanim: phpserver site lan <ad> on [port] | off | https on|off'
-                    if ($rest.Count -ge 2 -and $rest[1] -eq 'https') {
-                        if ($rest.Count -lt 3 -or @('on', 'off') -notcontains $rest[2]) { throw $usage }
-                        Set-SiteLanHttps $rest[0] ($rest[2] -eq 'on')
-                        break
-                    }
+                    $usage = 'Kullanim: phpserver site lan <ad> on [port] | off'
                     if ($rest.Count -lt 2 -or @('on', 'off') -notcontains $rest[1]) { throw $usage }
                     $port = 0
                     if ($rest.Count -ge 3) { if ($rest[2] -notmatch '^\d+$') { throw $usage }; $port = [int]$rest[2] }

@@ -99,17 +99,15 @@ Komut satırından da yapabilirsiniz: `phpserver update`.
 ## Yerel ağda paylaşım (telefon, tablet, başka bilgisayar)
 
 1. Panelde **Siteler** sayfasındaki **Yerel ağda paylaşım** anahtarını açın.
-2. Site listesinde çıkan **Yerel ağ** sütunundan paylaşmak istediğiniz siteleri seçin. Seçmediğiniz siteler ağa açılmaz; yeni eklenen siteler de siz seçene kadar paylaşılmaz.
-3. Diğer cihazda tarayıcıya panelde yazan adresi girin (ör. `http://192.168.1.30:8000`). Paylaşılan siteler orada listelenir.
-4. Her site kendi portunda açılır: `http://192.168.1.30:8001`, `http://192.168.1.30:8002`... Diğer cihazlarda sertifika uyarısı çıkmaz, hiçbir kurulum gerekmez.
+2. Site listesindeki **Yerel ağ** sütunundan paylaşmak istediğiniz sitelerin anahtarını açın. Seçmediğiniz siteler ağa açılmaz; yeni eklenen siteler de siz seçene kadar paylaşılmaz.
+3. Paylaşılan sitenin satırında ağ adresi yazar (ör. `http://192.168.1.30:8001`). Diğer cihazda tarayıcıya bu adresi girin.
 
-- **Portu kendiniz seçebilirsiniz:** Site satırındaki port düğmesine (`:8001`) tıklayıp 1024-65535 arasında bir sayı girin. Liste sayfasının portu (8000) da kartındaki **Portu değiştir** düğmesiyle değişir. Seçilen port başka bir program, başka bir site ya da phpserver'ın kendisi tarafından kullanılıyorsa panel bunu söyler.
-
-- **HTTPS gerekiyorsa** (kamera, mikrofon, konum, PWA gibi özellikleri telefonda test etmek için): site satırındaki **HTTP** etiketine tıklayıp **HTTPS**'e çevirin. Bu durumda diğer cihazda "Bağlantınız gizli değil" uyarısı çıkar; uyarının çıkmaması için o cihaza liste sayfasındaki **Sertifikayı indir** bağlantısından sertifika bir kez kurulur (Android, iPhone, Windows, macOS adımları sayfada yazıyor). Normal kullanımda HTTP yeterlidir. Bu bilgisayardaki `https://<ad>.local` adresleri bundan etkilenmez.
+- **Ağda her zaman HTTP kullanılır.** Diğer cihazlarda sertifika uyarısı çıkmaz, hiçbir kurulum gerekmez. HTTPS (`https://<ad>.local`) sadece bu bilgisayarda kullanılır ve paylaşımdan etkilenmez.
+- **Portu kendiniz seçebilirsiniz:** Site satırındaki **Port 8001 · Değiştir** bağlantısına tıklayıp 1024-65535 arasında bir sayı girin. Seçilen port başka bir program, başka bir site ya da phpserver'ın kendisi tarafından kullanılıyorsa panel bunu söyler.
 - **Diğer cihaz bağlanamıyorsa:** Windows ağınızı "Genel" olarak işaretlemiş olabilir; panel bunu gösterir. Ev, okul ya da ofis ağındaysanız **Özel ağ yap** düğmesine basın. Kafe gibi ortak ağlarda paylaşımı açmayın.
-- Sadece siteler paylaşılır; **veritabanı ve panel bu bilgisayarda kalır**. Sitelerin portları kalıcıdır, paylaşımı kapatıp açınca değişmez.
-- Bilgisayarın IP adresi değişirse sertifikalar otomatik yenilenir.
-- Komut satırı: `phpserver lan on | off | status | private | port <port>`, `phpserver site lan <ad> on [port] | off | https on|off`
+- Sadece paylaşılan sitelerin portları güvenlik duvarında açılır; **veritabanı ve panel bu bilgisayarda kalır**. Sitelerin portları kalıcıdır, paylaşımı kapatıp açınca değişmez.
+- Bilgisayarın IP adresi değişirse paneldeki adresler kendiliğinden güncellenir.
+- Komut satırı: `phpserver lan on | off | status | private`, `phpserver site lan <ad> on [port] | off`
 
 ## Xdebug (adım adım hata ayıklama)
 

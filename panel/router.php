@@ -175,12 +175,6 @@ function api(string $action, array $in): array
         case 'lan-private':
             return ps(['lan', 'private']);
 
-        case 'site-lan-https':
-            return ps(['site', 'lan', need($in, 'name', RE_NAME, 'site adi'), 'https', empty($in['on']) ? 'off' : 'on']);
-
-        case 'lan-port':
-            return ps(['lan', 'port', (string) need_port($in)]);
-
         case 'site-lan':
             $args = ['site', 'lan', need($in, 'name', RE_NAME, 'site adi'), empty($in['shared']) ? 'off' : 'on'];
             if (($in['port'] ?? '') !== '' && ($in['port'] ?? null) !== null) {

@@ -29,7 +29,7 @@ $stage = Join-Path $env:TEMP $name
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-foreach ($d in 'bin', 'core', 'panel', 'templates', 'manifest', 'tools', 'www', 'www-lan') {
+foreach ($d in 'bin', 'core', 'panel', 'templates', 'manifest', 'tools', 'www') {
     Copy-Item (Join-Path $src $d) $stage -Recurse
 }
 Remove-Item (Join-Path $stage 'tools\mkcert.exe') -Force -ErrorAction SilentlyContinue

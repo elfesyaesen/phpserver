@@ -114,6 +114,13 @@ td .sub { display: block; color: var(--muted); font-size: 12px; word-break: brea
 td.actions { text-align: right; white-space: nowrap; }
 tbody tr:hover { background: var(--surface-2); }
 .site-name { font-weight: 600; color: var(--text); }
+.lan-cell { display: grid; gap: 4px; }
+.lan-state { font-size: 13px; color: var(--muted); }
+.lan-state.on { color: var(--ok); font-weight: 600; }
+.lan-url { display: flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.lan-opts { font-size: 12px; color: var(--muted); }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
+.linkbtn:hover { text-decoration: underline; }
 
 select, input[type=text], input[type=search] { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; outline: none; }
 select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -380,19 +387,8 @@ function waitHosts(d, status) {
   }, 2000);
 }
 // ---------------------------------------------------------- yerel ag paylasimi
-const lanUrl = s => (S.lan && S.lan.enabled && s.lanShared && s.lanPort && S.lan.ip) ? (s.lanHttps ? 'https://' : 'http://') + S.lan.ip + ':' + s.lanPort + '/' : '';
-
-// Agda HTTP (varsayilan, uyarisiz) / HTTPS (kamera, konum, PWA icin; diger cihaza sertifika kurulur)
-function toggleLanHttps(s) {
-  if (s.lanHttps) {
-    run('site-lan-https', { name: s.name, on: false }, { ok: s.domain + ' ağda HTTP ile açılır', msg: 'Değiştiriliyor…' });
-    return;
-  }
-  confirmDlg(s.domain + ' ağda HTTPS ile açılsın mı?',
-    'Sadece kamera, mikrofon, konum veya PWA gibi HTTPS gerektiren özellikleri telefonda test edecekseniz açın. Diğer cihazlarda “Bağlantınız gizli değil” uyarısı çıkar; uyarının çıkmaması için o cihaza liste sayfasından sertifika kurulmalıdır. Normal kullanım için HTTP yeterlidir.',
-    'HTTPS kullan', () => run('site-lan-https', { name: s.name, on: true }, { ok: s.domain + ' ağda HTTPS ile açılır', msg: 'Değiştiriliyor…' }));
-}
-
+// Agda paylasilan siteler her zaman duz HTTP ile acilir (HTTPS sadece bu bilgisayarda: https://site.local)
+const lanUrl = s => (S.lan && S.lan.enabled && s.lanShared && s.lanPort && S.lan.ip) ? 'http://' + S.lan.ip + ':' + s.lanPort + '/' : '';
 // Port secme penceresi (1024-65535). Dolu/ayrilmis port hatasini sunucu anlasilir sekilde dondurur.
 function portDialog(title, current, onSave) {
   const input = el('input', { type: 'number', min: '1024', max: '65535', step: '1', required: true, value: current || '', style: 'width:160px' });
@@ -409,16 +405,17 @@ function portDialog(title, current, onSave) {
 function siteLanCell(s) {
   const sw = el('input', { type: 'checkbox', checked: !!s.lanShared, onchange: e => run('site-lan', { name: s.name, shared: e.target.checked },
     { ok: s.domain + (e.target.checked ? ' ağda paylaşılıyor' : ' artık paylaşılmıyor'), msg: e.target.checked ? 'Site paylaşılıyor…' : 'Paylaşım kapatılıyor…' }) });
-  return el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
-    el('label', { class: 'switch', title: 'Bu siteyi yerel ağda paylaş' }, sw, el('span', { class: 'track' })),
-    s.lanShared ? el('button', { class: 'pill ' + (s.lanHttps ? 'accent' : ''), style: 'cursor:pointer',
-      title: s.lanHttps ? 'HTTPS (diğer cihaza sertifika gerekir). HTTP\'ye dönmek için tıklayın.' : 'HTTP (uyarısız). HTTPS gerekiyorsa tıklayın.',
-      onclick: () => toggleLanHttps(s) }, s.lanHttps ? 'HTTPS' : 'HTTP') : null,
-    s.lanPort ? btn(':' + s.lanPort, { cls: 'sm ghost mono', title: 'Portu değiştir',
-      onclick: () => portDialog(s.domain + ' · ağ portu', s.lanPort, port => run('site-lan', { name: s.name, shared: !!s.lanShared, port },
-        { ok: s.domain + ' portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) }) : null);
-}
-function lanCard() {
+  const url = lanUrl(s);
+  return el('div', { class: 'lan-cell' },
+    el('label', { class: 'switch', title: 'Bu siteyi yerel ağda paylaş' }, sw, el('span', { class: 'track' }),
+      el('span', { class: 'lan-state' + (s.lanShared ? ' on' : '') }, s.lanShared ? 'Paylaşılıyor' : 'Paylaşılmıyor')),
+    url ? el('div', { class: 'lan-url mono' },
+      el('a', { href: url, target: '_blank', rel: 'noopener', title: 'Diğer cihazlarda bu adresi açın' }, url.replace(/\/$/, '')),
+      el('button', { class: 'btn ghost icon', style: 'padding:2px', title: 'Adresi kopyala', onclick: () => copy(url) }, icon('copy'))) : null,
+    s.lanShared && s.lanPort ? el('div', { class: 'lan-opts' }, 'Port ' + s.lanPort + ' · ',
+      el('button', { class: 'linkbtn', title: 'Portu değiştir', onclick: () => portDialog(s.domain + ' · ağ portu', s.lanPort,
+        port => run('site-lan', { name: s.name, shared: true, port }, { ok: s.domain + ' portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) }, 'Değiştir')) : null);
+}function lanCard() {
   const L = S.lan || {};
   const sw = el('input', { type: 'checkbox', checked: !!L.enabled, onchange: e => {
     const on = e.target.checked;
@@ -439,10 +436,8 @@ function lanCard() {
     pub.length ? el('div', { class: 'banner', style: 'margin:0' }, icon('alert'),
       el('span', {}, '“' + pub.map(n => n.name).join(', ') + '” ağı Genel olarak işaretli; diğer cihazlar bağlanamaz. Ev, okul veya ofis ağındaysanız Özel yapın.'),
       btn('Özel ağ yap', { cls: 'sm primary', onclick: () => run('lan-private', {}, { ok: 'Ağ Özel olarak işaretlendi', msg: 'Ağ ayarı değiştiriliyor…' }) })) : null,
-    // HTTPS ile paylasilan site varsa: diger cihaza sertifika kurulumu icin adres
-    L.anyHttps ? el('p', { style: 'margin:' + (pub.length ? '12px' : '0') + ' 0 0;font-size:13px;color:var(--muted)' },
-      'HTTPS sitelerde uyarı çıkmaması için diğer cihazda ', el('a', { class: 'mono', href: L.indexUrl, target: '_blank', rel: 'noopener' }, L.indexUrl.replace(/\/$/, '')),
-      ' adresinden sertifikayı kurun.', L.caFingerprint ? el('span', { style: 'display:block;margin-top:6px;font-size:12px' }, 'Parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null) : null,
+    el('p', { style: 'margin:' + (pub.length ? '12px' : '0') + ' 0 0;font-size:13px;color:var(--muted)' },
+      'Paylaşmak istediğiniz siteleri aşağıdaki listeden açın. Diğer cihazlarda sitenin ağ adresini (http://' + (L.ip || 'IP') + ':port) yazmanız yeterli; sertifika veya kurulum gerekmez. https:// adresleri sadece bu bilgisayarda çalışır.'),
   ].filter(Boolean);
   return el('div', { class: 'card' }, head, body.length ? el('div', { class: 'card-b' }, body) : null);
 }
@@ -630,14 +625,12 @@ function renderSites(root) {
       ? emptyState('Henüz site yok', 'Bir site eklediğinizde https://ad.' + S.config.tld + ' adresi, SSL sertifikası ve hosts kaydı otomatik oluşturulur.', 'Yeni site', addSiteDialog)
       : !list.length ? el('div', { class: 'empty' }, el('p', {}, 'Aramayla eşleşen site yok.'))
       : el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:210px' }, 'PHP'),
-            S.lan && S.lan.enabled ? el('th', { style: 'width:210px' }, 'Yerel ağ') : null, el('th', { style: 'width:1%' }, ''))),
+          el('thead', {}, el('tr', {}, el('th', {}, 'Site'), el('th', { style: 'width:200px' }, 'PHP sürümü'),
+            S.lan && S.lan.enabled ? el('th', { style: 'width:260px' }, 'Yerel ağ') : null, el('th', { style: 'width:1%' }, ''))),
           el('tbody', {}, list.map(s => el('tr', {},
             el('td', {}, el('a', { class: 'site-name', href: siteUrl(s), target: '_blank', rel: 'noopener' }, s.domain),
               s.hostsOk === false ? el('button', { class: 'pill warn', style: 'margin-left:8px;cursor:pointer', title: 'Yönetici izni ver', onclick: hostsDialog }, 'İzin bekliyor') : null,
-              el('span', { class: 'sub mono' }, s.docroot),
-              lanUrl(s) ? el('span', { class: 'sub mono' }, 'Ağ: ', el('a', { href: lanUrl(s), target: '_blank', rel: 'noopener' }, lanUrl(s).replace(/\/$/, '')),
-                ' ', el('button', { class: 'btn ghost icon', style: 'padding:2px;vertical-align:middle', title: 'Ağ adresini kopyala', onclick: () => copy(lanUrl(s)) }, icon('copy'))) : null),
+              el('span', { class: 'sub' }, 'Klasör: ', el('span', { class: 'mono' }, s.docroot))),
             el('td', {}, el('select', { onchange: e => run('site-php', { name: s.name, branch: e.target.value }, { ok: s.domain + ' → PHP ' + (e.target.value === 'default' ? S.config.phpDefault + ' (varsayılan)' : e.target.value), msg: 'PHP sürümü değiştiriliyor…' }) }, phpOptions(s.php))),
             S.lan && S.lan.enabled ? el('td', {}, siteLanCell(s)) : null,
             el('td', { class: 'actions' },
