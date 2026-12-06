@@ -433,23 +433,18 @@ function lanCard() {
     el('div', { class: 'right' }, el('label', { class: 'switch', title: 'Yerel ağda paylaş' }, sw, el('span', { class: 'track' }),
       el('span', { style: 'font-size:13px;color:var(--muted)' }, L.enabled ? 'Açık' : 'Kapalı'))));
   if (!L.enabled) return el('div', { class: 'card' }, head, el('div', { class: 'card-b' },
-    el('p', { style: 'margin:0;color:var(--muted);font-size:13px' }, 'Açarsanız telefon, tablet veya başka bir bilgisayardan sitelerinize aynı ağ üzerinden erişebilirsiniz. Her site kendi portunda HTTPS ile açılır.')));
+    el('p', { style: 'margin:0;color:var(--muted);font-size:13px' }, 'Açarsanız telefon, tablet veya başka bir bilgisayardan sitelerinize aynı ağ üzerinden erişebilirsiniz. Hangi sitelerin paylaşılacağını aşağıdaki listeden seçersiniz.')));
   const pub = (L.publicNetworks || []);
-  return el('div', { class: 'card' }, head, el('div', { class: 'card-b' },
-    pub.length ? el('div', { class: 'banner', style: 'margin-bottom:14px' }, icon('alert'),
+  const body = [
+    pub.length ? el('div', { class: 'banner', style: 'margin:0' }, icon('alert'),
       el('span', {}, '“' + pub.map(n => n.name).join(', ') + '” ağı Genel olarak işaretli; diğer cihazlar bağlanamaz. Ev, okul veya ofis ağındaysanız Özel yapın.'),
       btn('Özel ağ yap', { cls: 'sm primary', onclick: () => run('lan-private', {}, { ok: 'Ağ Özel olarak işaretlendi', msg: 'Ağ ayarı değiştiriliyor…' }) })) : null,
-    el('p', { style: 'margin:0 0 6px;font-size:13px;color:var(--muted)' }, 'Diğer cihazda tarayıcıya şu adresi yazın; paylaşılan siteler ve sertifika kurulumu orada listelenir:'),
-    el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
-      el('a', { class: 'mono', style: 'font-size:18px;font-weight:600', href: L.indexUrl, target: '_blank', rel: 'noopener' }, L.indexUrl.replace(/\/$/, '')),
-      btn('', { cls: 'ghost icon', title: 'Kopyala', onclick: () => copy(L.indexUrl) }, 'copy'),
-      btn('Portu değiştir', { cls: 'sm', onclick: () => portDialog('Liste sayfası portu', L.port, port => run('lan-port', { port }, { ok: 'Liste sayfası portu ' + port + ' oldu', msg: 'Port değiştiriliyor…' })) })),
-    el('p', { style: 'margin:12px 0 0;font-size:13px' }, (() => {
-      const n = S.sites.filter(s => s.lanShared).length;
-      return n ? n + ' site paylaşılıyor. Hangi sitelerin paylaşılacağını aşağıdaki listeden seçebilir, portlarını değiştirebilirsiniz.'
-               : 'Henüz paylaşılan site yok: aşağıdaki listeden paylaşmak istediğiniz siteleri seçin.';
-    })()),
-    L.caFingerprint && L.anyHttps ? el('p', { style: 'margin:12px 0 0;font-size:12px;color:var(--muted)' }, 'Sertifika parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null));
+    // HTTPS ile paylasilan site varsa: diger cihaza sertifika kurulumu icin adres
+    L.anyHttps ? el('p', { style: 'margin:' + (pub.length ? '12px' : '0') + ' 0 0;font-size:13px;color:var(--muted)' },
+      'HTTPS sitelerde uyarı çıkmaması için diğer cihazda ', el('a', { class: 'mono', href: L.indexUrl, target: '_blank', rel: 'noopener' }, L.indexUrl.replace(/\/$/, '')),
+      ' adresinden sertifikayı kurun.', L.caFingerprint ? el('span', { style: 'display:block;margin-top:6px;font-size:12px' }, 'Parmak izi (SHA-256): ', el('span', { class: 'mono', style: 'word-break:break-all' }, L.caFingerprint)) : null) : null,
+  ].filter(Boolean);
+  return el('div', { class: 'card' }, head, body.length ? el('div', { class: 'card-b' }, body) : null);
 }
 
 function hostsBanner() {
