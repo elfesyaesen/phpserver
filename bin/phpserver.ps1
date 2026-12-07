@@ -25,6 +25,9 @@ phpserver - yerel PHP gelistirme ortami
   phpserver php list                   Kurulu PHP surumleri
   phpserver php use <8.5>              Varsayilan PHP surumunu degistir
   phpserver php ini [8.5]              php.ini dosyasini Not Defteri'nde ac
+  phpserver php available              Kurulabilecek yeni PHP dallari (internet)
+  phpserver php install <8.7>          Yeni bir PHP dalini mevcutlarin yanina kur
+  phpserver php remove <8.4>           Bir PHP dalini kaldir (kullanilmiyorsa)
 
   phpserver site list
   phpserver site add <ad> [-path <klasor>] [-php <8.4>] [-docroot <public>]
@@ -131,6 +134,22 @@ try {
                     }
                 }
                 'use' { if (-not $rest) { throw 'Kullanim: phpserver php use <surum>' }; Set-DefaultPhp $rest[0] }
+                'available' {
+                    $feed = Get-PhpFeed
+                    $active = Get-PhpActiveBranches
+                    $new = @(Get-PhpNewBranches $feed $active)
+                    if ($new.Count) {
+                        foreach ($n in $new) {
+                            $note = if ($n.newer) { '  (yeni)' } elseif (-not $n.supported) { '  (destegi bitti)' } else { '' }
+                            Write-Host ("   {0,-5} {1}{2}" -f $n.branch, $n.version, $note)
+                        }
+                        Write-Info 'Kurmak icin: phpserver php install <dal>'
+                    }
+                    else { Write-Ok 'Kurulabilecek yeni PHP dali yok' }
+                    if ($active) { foreach ($b in Get-PhpBranches) { if ($active -notcontains $b) { Write-Warn "PHP $b artik desteklenmiyor (guvenlik guncellemesi gelmez)" } } }
+                }
+                'install' { if (-not $rest) { throw 'Kullanim: phpserver php install <dal>  (ornek: 8.7)' }; Install-PhpBranch $rest[0] }
+                'remove' { if (-not $rest) { throw 'Kullanim: phpserver php remove <dal>' }; Remove-PhpBranch $rest[0] }
                 'ini' {
                     $b = if ($rest) { $rest[0] } else { (Get-StackConfig).phpDefault }
                     Start-Process notepad.exe (Get-PhpInfo $b).Ini

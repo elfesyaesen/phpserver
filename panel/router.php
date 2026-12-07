@@ -253,6 +253,12 @@ function api(string $action, array $in): array
             $cmd = need($in, 'cmd', '/^(start|stop|restart)$/', 'komut');
             return ps([$cmd, need($in, 'target', RE_TARGET, 'bilesen')]);
 
+        case 'php-install':
+            return ps(['php', 'install', need($in, 'branch', RE_BRANCH, 'surum')]);
+
+        case 'php-remove':
+            return ps(['php', 'remove', need($in, 'branch', RE_BRANCH, 'surum')]);
+
         case 'php-default':
             return ps(['php', 'use', need($in, 'branch', RE_BRANCH, 'surum')]);
 

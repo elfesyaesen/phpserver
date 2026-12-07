@@ -227,10 +227,10 @@ function Get-VcRedistVersion {
     $null
 }
 
-function Install-VcRedist($Manifest) {
+function Install-VcRedist($Manifest, [switch]$Force) {
     $min = [version]$Manifest.vcredist.minVersion
     $cur = Get-VcRedistVersion
-    if ($cur -and $cur -ge $min) { Write-Ok "Visual C++ runtime $cur"; return }
+    if (-not $Force -and $cur -and $cur -ge $min) { Write-Ok "Visual C++ runtime $cur"; return }
     Write-Info "Visual C++ runtime kuruluyor (mevcut: $cur, gereken: $min+)"
     $exe = Join-Root 'downloads' 'vc_redist.x64.exe'
     if (Test-Path $exe) { Remove-Item $exe -Force }
@@ -498,6 +498,60 @@ function New-PhpIni([string]$Branch) {
     }
     $over = Expand-Template (Get-Template 'php.ini.tpl') $vars
     Write-TextFile (Join-Path $phpDir 'php.ini') ($base.TrimEnd() + "`r`n`r`n" + $over)
+}
+
+# Yeni bir PHP dalini (ornek 8.7) mevcutlarin yanina kurar. Siteler etkilenmez; istenen siteye atanir.
+function Install-PhpBranch([string]$Branch) {
+    Assert-Admin
+    if ($Branch -notmatch '^\d+\.\d+$') { throw "Gecersiz PHP dali: $Branch (ornek: 8.7)" }
+    if (Test-PhpInstalled $Branch) { throw "PHP $Branch zaten kurulu" }
+    $feed = Get-PhpFeed
+    $e = ConvertTo-PhpEntry $feed $Branch
+    if (-not $e) {
+        $avail = @($feed.PSObject.Properties.Name | Where-Object { $_ -match '^\d+\.\d+$' } | Sort-Object { [version]$_ } -Descending) -join ', '
+        throw "PHP $Branch windows.php.net uzerinde yok. Kurulabilecek dallar: $avail"
+    }
+    Install-VcRedist (Get-Manifest)
+    try {
+        Install-Php $e
+        # calistigini dogrula; eksik VC++ DLL'i ise en guncel runtime kurulup bir kez daha denenir
+        $php = Join-Root 'php' $Branch 'php.exe'
+        $r = Invoke-Native $php @('-n', '-v')
+        if ($r.Code -ne 0) {
+            Write-Info 'PHP calismadi; en guncel Visual C++ runtime kuruluyor'
+            Install-VcRedist (Get-Manifest) -Force
+            $r = Invoke-Native $php @('-n', '-v')
+        }
+        if ($r.Code -ne 0) { throw "PHP $Branch calistirilamadi: $($r.Output)" }
+    } catch {
+        # yarim kurulum kalmasin
+        $link = Join-Root 'php' $Branch
+        if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link, $false) }
+        $dir = Join-Root 'php' $e.version
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+    Write-Ok "PHP $($e.version) kuruldu. Bir siteye atamak icin: panelde Siteler sayfasi ya da 'phpserver site php <ad> $Branch'"
+}
+
+# Bir PHP dalini kaldirir. Varsayilan surum ya da bir sitenin kullandigi dal kaldirilamaz.
+function Remove-PhpBranch([string]$Branch) {
+    Assert-Admin
+    $c = Get-StackConfig
+    if ($Branch -notmatch '^\d+\.\d+$' -or -not (Test-PhpInstalled $Branch)) { throw "PHP $Branch kurulu degil. Kurulu olanlar: $((Get-PhpBranches) -join ', ')" }
+    if ($Branch -eq $c.phpDefault) { throw "PHP $Branch varsayilan surum. Once baska bir surumu varsayilan yapin." }
+    $users = @(Get-Sites | Where-Object { $_.php -eq $Branch } | ForEach-Object { $_.domain })
+    if ($users.Count) { throw "PHP $Branch su siteler tarafindan kullaniliyor: $($users -join ', '). Once bu sitelerin PHP surumunu degistirin." }
+    $link = Join-Root 'php' $Branch
+    [IO.Directory]::Delete($link, $false)
+    foreach ($v in Get-VersionDirs 'php' $Branch) {
+        try { Remove-Item -LiteralPath (Join-Root 'php' $v) -Recurse -Force }
+        catch { Write-Warn "PHP $v klasoru silinemedi (kullanimda olabilir): $($_.Exception.Message)" }
+        Get-ChildItem (Join-Root 'downloads') -Filter "php-$v-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    $x = Join-Root 'xdebug' $Branch
+    if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+    Write-Ok "PHP $Branch kaldirildi"
 }
 
 # Komut satirindaki "php" komutu icin php\default junction'i
@@ -1130,20 +1184,53 @@ function Get-WebText([string]$Url) {
     [string]$c
 }
 
-function Get-LatestPhp([string[]]$Branches) {
-    $feed = Get-WebText 'https://windows.php.net/downloads/releases/releases.json' | ConvertFrom-Json
-    foreach ($b in $Branches) {
-        $rel = $feed.$b
-        if (-not $rel) { Write-Warn "PHP $b windows.php.net uzerinde yok"; continue }
-        $nts = $rel.PSObject.Properties | Where-Object { $_.Name -match '^nts-.*-x64$' } | Select-Object -First 1
-        if (-not $nts) { continue }
-        [pscustomobject][ordered]@{
-            branch  = $b
-            version = $rel.version
-            url     = "https://windows.php.net/downloads/releases/$($nts.Value.zip.path)"
-            sha256  = $nts.Value.zip.sha256.ToLower()
-        }
+# windows.php.net'in desteklenen dallar listesi (desteği biten dallar listeden cikar)
+function Get-PhpFeed { Get-WebText 'https://windows.php.net/downloads/releases/releases.json' | ConvertFrom-Json }
+
+# Listedeki bir dalin NTS x64 paketi; dal listede yoksa ya da paketi yoksa $null
+function ConvertTo-PhpEntry($Feed, [string]$Branch) {
+    if (-not ($Feed.PSObject.Properties.Name -contains $Branch)) { return $null }
+    $rel = $Feed.$Branch
+    $nts = $rel.PSObject.Properties | Where-Object { $_.Name -match '^nts-.*-x64$' } | Select-Object -First 1
+    if (-not $nts) { return $null }
+    [pscustomobject][ordered]@{
+        branch  = $Branch
+        version = [string]$rel.version
+        url     = "https://windows.php.net/downloads/releases/$($nts.Value.zip.path)"
+        sha256  = ([string]$nts.Value.zip.sha256).ToLower()
     }
+}
+
+function Get-LatestPhp([string[]]$Branches, $Feed = $null) {
+    if (-not $Feed) { $Feed = Get-PhpFeed }
+    foreach ($b in $Branches) {
+        $e = ConvertTo-PhpEntry $Feed $b
+        if ($e) { $e }
+    }
+}
+
+# php.net'in destekledigi (aktif) dallar; okunamazsa $null (destek durumu bilinmiyor)
+function Get-PhpActiveBranches {
+    try {
+        $a = Get-WebText 'https://www.php.net/releases/active.php' | ConvertFrom-Json
+        $list = @($a.PSObject.Properties | ForEach-Object { $_.Value.PSObject.Properties.Name } | Where-Object { $_ -match '^\d+\.\d+$' })
+        if ($list.Count) { return , $list }
+    } catch { Write-Warn "PHP destek durumu okunamadi: $($_.Exception.Message)" }
+    $null
+}
+
+# Kurulabilecek ama kurulu olmayan PHP dallari (yeniden eskiye)
+function Get-PhpNewBranches($Feed, $Active = $null) {
+    $installed = @(Get-PhpBranches)
+    $newest = if ($installed.Count) { [version]$installed[0] } else { [version]'0.0' }
+    @($Feed.PSObject.Properties.Name | Where-Object { $_ -match '^\d+\.\d+$' -and $installed -notcontains $_ } |
+        Sort-Object { [version]$_ } -Descending | ForEach-Object {
+            $e = ConvertTo-PhpEntry $Feed $_
+            if ($e) {
+                $supported = if ($Active) { $Active -contains $e.branch } else { $true }
+                [pscustomobject]@{ branch = $e.branch; version = $e.version; newer = ([version]$e.branch -gt $newest); supported = $supported }
+            }
+        })
 }
 
 # $Branches bos ise son $Count LTS serisi
@@ -1248,7 +1335,8 @@ function Get-UpdateCachePath { Join-Root 'config' 'updates.json' }
 # Internetten guncel surumleri kontrol eder; sonucu config\updates.json'a yazar.
 function Get-UpdateInfo {
     $items = @()
-    foreach ($e in @(Get-LatestPhp (Get-PhpBranches))) {
+    $feed = Get-PhpFeed
+    foreach ($e in @(Get-LatestPhp (Get-PhpBranches) $feed)) {
         $cur = Get-CurrentVersion 'php' $e.branch
         if ((ConvertTo-VersionKey $e.version) -gt (ConvertTo-VersionKey $cur)) {
             $items += [pscustomobject]@{ kind = 'php'; branch = $e.branch; current = $cur; latest = $e.version; entry = $e }
@@ -1273,19 +1361,30 @@ function Get-UpdateInfo {
             $items += [pscustomobject]@{ kind = 'xdebug'; branch = $b; current = $cur; latest = $x.version; entry = $x }
         }
     }
-    $info = [pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @($items) }
+    # kurulu olmayan desteklenen dallar ve listeden cikmis (destegi bitmis) kurulu dallar
+    $active = Get-PhpActiveBranches
+    $phpNew = @(Get-PhpNewBranches $feed $active)
+    $phpEol = @()
+    if ($active) { $phpEol = @(Get-PhpBranches | Where-Object { $active -notcontains $_ }) }
+    $info = [pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @($items); phpNew = $phpNew; phpEol = $phpEol }
     Write-JsonFile (Get-UpdateCachePath) $info
     $info
 }
 
 function Get-CachedUpdateInfo {
     $i = Read-JsonFile (Get-UpdateCachePath)
-    if (-not $i) { return [pscustomobject]@{ checked = $null; items = @() } }
+    if (-not $i) { return [pscustomobject]@{ checked = $null; items = @(); phpNew = @(); phpEol = @() } }
+    $names = @($i.PSObject.Properties.Name)
     # kontrolden sonra elle guncellenmis/geri alinmis olanlari ayikla
-    $i.items = @($i.items | Where-Object {
+    $items = @(@($i.items) | Where-Object { $_ } | Where-Object {
             $cur = if ($_.kind -eq 'xdebug') { Get-XdebugVersion $_.branch } else { Get-CurrentVersion $_.kind $_.branch }
             $cur -and (ConvertTo-VersionKey $_.latest) -gt (ConvertTo-VersionKey $cur) })
-    $i
+    $installed = @(Get-PhpBranches)
+    $phpNew = @()
+    if ($names -contains 'phpNew') { $phpNew = @(@($i.phpNew) | Where-Object { $_ -and $installed -notcontains $_.branch }) }
+    $phpEol = @()
+    if ($names -contains 'phpEol') { $phpEol = @(@($i.phpEol) | Where-Object { $_ -and $installed -contains $_ }) }
+    [pscustomobject]@{ checked = $i.checked; items = $items; phpNew = $phpNew; phpEol = $phpEol }
 }
 
 function Install-Updates {
@@ -1324,7 +1423,8 @@ function Install-Updates {
         Remove-OldVersions $it.kind $it.branch
     }
     if ($restartApache) { Update-Apache }
-    Write-JsonFile (Get-UpdateCachePath) ([pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @() })
+    $done = Get-CachedUpdateInfo
+    Write-JsonFile (Get-UpdateCachePath) ([pscustomobject]@{ checked = (Get-Date).ToString('yyyy-MM-dd HH:mm'); items = @(); phpNew = @($done.phpNew); phpEol = @($done.phpEol) })
     Write-Ok 'Guncelleme tamamlandi. Sorun olursa: phpserver update rollback <php|mariadb|apache> [dal]'
 }
 

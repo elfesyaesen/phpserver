@@ -192,9 +192,11 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--radius); background: var(--accent-soft); color: var(--text); margin-bottom: 18px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
 .banner svg { color: var(--accent); }
 .banner .btn { margin-left: auto; }
+.banner.warn { background: var(--warn-soft, #fff7e6); border-color: color-mix(in srgb, var(--warn, #d97706) 35%, transparent); }
+.banner.warn svg { color: var(--warn, #d97706); }
 
 .empty { text-align: center; padding: 44px 20px; color: var(--muted); }
-.empty svg { width: 36px; height: 36px; color: var(--line); stroke-width: 1.4; margin-bottom: 8px; }
+.empty > svg { width: 36px; height: 36px; color: var(--line); stroke-width: 1.4; margin-bottom: 8px; }
 .empty h3 { color: var(--text); margin: 0 0 4px; font-size: 15px; }
 .empty p { margin: 0 0 14px; }
 
@@ -621,7 +623,8 @@ function render() {
   q('#sver-mariadb').textContent = S.mariadb.active;
   q('#nav-sites').textContent = S.sites.length || '';
   const upd = (S.updates && S.updates.items) || [];
-  const nb = q('#nav-upd'); nb.hidden = !upd.length; nb.textContent = upd.length;
+  const updCount = upd.length + phpNewList().filter(n => n.newer).length;
+  const nb = q('#nav-upd'); nb.hidden = !updCount; nb.textContent = updCount;
 
   // ust eylemler
   const actions = q('#actions'); actions.replaceChildren();
@@ -642,7 +645,7 @@ function renderOverview(root) {
   const stat = (label, ic, value, meta) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(ic), label), el('div', { class: 'value' }, value), el('div', { class: 'meta' }, meta));
   const status = k => pill(isOn(k) ? 'Çalışıyor' : 'Durdu', isOn(k) ? 'ok' : 'bad');
 
-  setKids(root, 
+  setKids(root,
     hostsBanner(),
     upd.length ? el('div', { class: 'banner' }, icon('down'), el('span', {}, upd.length + ' güncelleme mevcut: ' + upd.map(u => (u.kind === 'php' ? 'PHP ' : u.kind === 'mariadb' ? 'MariaDB ' : u.kind === 'xdebug' ? 'Xdebug ' : 'Apache ') + u.latest).join(', ')),
       el('a', { class: 'btn sm', href: '#updates' }, 'Görüntüle')) : null,
@@ -702,9 +705,46 @@ function renderSites(root) {
   if (keepFocus) { const i = q('#site-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 
+const phpNewList = () => ((S.updates && S.updates.phpNew) || []);
+const phpEolList = () => ((S.updates && S.updates.phpEol) || []);
+
+function installPhpBranch(n) {
+  confirmDlg('PHP ' + n.branch + ' kurulsun mu?',
+    'PHP ' + n.version + ' indirilip mevcut sürümlerin yanına kurulur. Siteleriniz etkilenmez; istediğiniz siteye ya da varsayılan sürüme sonra seçersiniz. İnternet bağlantısı gerekir, bir-iki dakika sürebilir.',
+    'Kur', () => run('php-install', { branch: n.branch }, { ok: 'PHP ' + n.branch + ' kuruldu', msg: 'PHP ' + n.branch + ' indiriliyor ve kuruluyor…' }));
+}
+
+function removePhpBranch(p) {
+  confirmDlg('PHP ' + p.branch + ' kaldırılsın mı?',
+    'PHP ' + p.version + ' ve bu dalın php.ini dosyası silinir. Proje dosyalarınıza dokunulmaz. Gerekirse daha sonra Güncellemeler sayfasından tekrar kurabilirsiniz.',
+    'Kaldır', () => run('php-remove', { branch: p.branch }, { ok: 'PHP ' + p.branch + ' kaldırıldı', msg: 'PHP ' + p.branch + ' kaldırılıyor…' }));
+}
+
+function phpNewCard(compact) {
+  const list = phpNewList();
+  if (!list.length) return null;
+  return el('div', { class: 'card' },
+    el('div', { class: 'card-h' }, el('h2', {}, 'Kurulabilecek PHP sürümleri'),
+      el('p', {}, compact ? 'Yeni bir dalı mevcutların yanına kurabilirsiniz.' : 'Mevcut sürümlerin yanına kurulur; siteleriniz etkilenmez.')),
+    list.map(n => el('div', { class: 'list-row' },
+      el('div', { class: 'ver' }, el('b', {}, n.branch), el('small', {}, n.version)),
+      el('div', { class: 'grow' }, n.newer ? pill('Yeni sürüm', 'ok') : n.supported === false ? pill('Desteği bitti', 'warn') : pill('Eski dal'),
+        n.newer ? null : el('span', {}, n.supported === false ? 'Yalnızca eski projeler için; güvenlik güncellemesi gelmez' : 'Eski projeler için')),
+      el('div', { class: 'end' }, btn('Kur', { cls: 'sm ' + (n.newer ? 'primary' : ''), onclick: () => installPhpBranch(n) }, 'down')))));
+}
+
+function phpEolBanner() {
+  const eol = phpEolList();
+  if (!eol.length) return null;
+  return el('div', { class: 'banner warn' }, icon('alert'),
+    el('span', {}, 'PHP ' + eol.join(', ') + ' artık desteklenmiyor: güvenlik güncellemesi gelmez. Sitelerinizi daha yeni bir sürüme taşıyıp bu sürümü PHP sayfasından kaldırabilirsiniz.'));
+}
+
 function renderPhp(root) {
   const usage = b => S.sites.filter(s => sitePhp(s) === b).length;
-  setKids(root, 
+  const own = b => S.sites.filter(s => s.php === b).length;   // bu dali acikca secmis siteler
+  const eol = phpEolList();
+  setKids(root, phpEolBanner(),
     el('div', { class: 'card' },
       el('div', { class: 'card-h' }, el('h2', {}, 'Varsayılan sürüm')),
       el('div', { class: 'card-b' }, phpSeg())),
@@ -716,14 +756,19 @@ function renderPhp(root) {
           el('div', { class: 'ver' }, el('b', {}, p.branch), el('small', {}, p.version)),
           el('div', { class: 'grow' },
             p.default ? pill('Varsayılan', 'accent') : null,
+            eol.includes(p.branch) ? pill('Desteği bitti', 'warn') : null,
             pill(usage(p.branch) + ' site'),
             p.xdebug ? pill('Xdebug ' + (p.xdebugVersion || ''), 'warn') : null),
           el('div', { class: 'end' },
             el('label', { class: 'switch', title: 'Xdebug' }, sw, el('span', { class: 'track' }), el('span', { style: 'font-size:13px;color:var(--muted)' }, 'Xdebug')),
             btn('php.ini', { cls: 'sm', onclick: () => editIni(p.branch) }, 'file'),
             btn('Log', { cls: 'sm', onclick: () => showLog('php-' + p.branch, 'PHP ' + p.branch + ' hata logu') }),
-            p.default ? null : btn('Varsayılan yap', { cls: 'sm', onclick: () => run('php-default', { branch: p.branch }, { ok: 'Varsayılan PHP artık ' + p.branch }) })));
-      })));
+            p.default ? null : btn('Varsayılan yap', { cls: 'sm', onclick: () => run('php-default', { branch: p.branch }, { ok: 'Varsayılan PHP artık ' + p.branch }) }),
+            btn('', { cls: 'ghost icon sm danger', disabled: p.default || own(p.branch) > 0 || S.php.length < 2,
+              title: p.default ? 'Varsayılan sürüm kaldırılamaz' : own(p.branch) ? own(p.branch) + ' site bu sürümü kullanıyor; önce o sitelerin PHP sürümünü değiştirin' : 'PHP ' + p.branch + ' sürümünü kaldır',
+              onclick: () => removePhpBranch(p) }, 'trash')));
+      })),
+    phpNewCard(true));
 }
 
 function renderDb(root) {
@@ -757,7 +802,7 @@ function renderUpdates(root) {
   for (const d of S.mariadb.installed) if (d.previous) rb.push(['mariadb', d.branch, d.version, d.previous]);
   if (S.apache.previous) rb.push(['apache', '', S.apache.version, S.apache.previous]);
 
-  setKids(root, 
+  setKids(root, phpEolBanner(),
     el('div', { class: 'card' },
       el('div', { class: 'card-h' }, el('h2', {}, items.length ? items.length + ' güncelleme mevcut' : 'Güncellemeler'),
         el('p', {}, u.checked ? 'Son kontrol: ' + u.checked : 'Henüz kontrol edilmedi'),
@@ -769,6 +814,7 @@ function renderUpdates(root) {
         : el('div', { class: 'empty' }, icon('check'), el('h3', {}, u.checked ? 'Her şey güncel' : 'Kontrol edilmedi'),
             el('p', {}, u.checked ? 'Kurulu tüm bileşenler en son sürümde.' : 'Yeni sürüm olup olmadığını görmek için kontrol edin.'),
             btn('Şimdi kontrol et', { onclick: () => run('update-check', {}, { ok: 'Kontrol tamamlandı', msg: 'Yeni sürümler kontrol ediliyor…' }) }, 'refresh'))),
+    phpNewCard(false),
     el('div', { class: 'card' },
       el('div', { class: 'card-h' }, el('h2', {}, 'Geri al'), el('p', {}, 'Güncellemeden sonra sorun olursa önceki sürüme dönün.')),
       rb.length
@@ -789,7 +835,7 @@ function renderTools(root) {
       btn('Yeniden başlat', { cls: 'sm', onclick: () => run('service', { cmd: 'restart', target: k }, { ok: label + ' yeniden başlatıldı' }) }, 'refresh')));
   const logs = [['apache', 'Apache hata logu'], ['mariadb', 'MariaDB logu'], ...S.php.map(p => ['php-' + p.branch, 'PHP ' + p.branch + ' logu'])];
 
-  setKids(root, 
+  setKids(root,
     el('div', { class: 'grid two' },
       el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Servisler')), svcRow('apache', 'Apache'), svcRow('mariadb', 'MariaDB')),
       el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Loglar')),

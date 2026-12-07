@@ -66,6 +66,9 @@ phpserver site list | remove <ad>
 
 phpserver php use 8.4                           varsayılan PHP
 phpserver php list | ini [8.5]
+phpserver php available                         kurulabilecek PHP dalları
+phpserver php install 8.7                       yeni PHP dalı kur (mevcutların yanına)
+phpserver php remove 8.3                        PHP dalını kaldır (varsayılan/kullanılan dal kaldırılamaz)
 
 phpserver db use 12.3                           aktif MariaDB
 phpserver db list | shell
@@ -98,7 +101,13 @@ Komut satırından da yapabilirsiniz: `phpserver update`.
 - **Eski sürüm silinmez, yedek olarak kalır.** Sorun çıkarsa panelde **Geri al** satırından ya da `phpserver update rollback php 8.5` ile tek adımda önceki sürüme dönebilirsiniz.
 - php.ini ayarlarınız ve veritabanlarınız güncellemede de geri almada da korunur.
 - Her bileşen için en fazla iki sürüm (güncel + bir önceki) saklanır; daha eskileri otomatik silinir.
-- Güncelleme sadece aynı dal içinde yapılır (8.5.x → 8.5.y). Yeni bir ana sürüm (ör. PHP 8.7) yeni paketle gelir.
+- Güncelleme sadece aynı dal içinde yapılır (8.5.x → 8.5.y); siteleriniz kendiliğinden başka bir PHP dalına geçmez.
+
+### Yeni PHP dalı (ör. PHP 8.7)
+
+PHP yeni bir dal yayınladığında **Kontrol et** sonrası Güncellemeler ve PHP sayfalarında **Kurulabilecek PHP sürümleri** kartı çıkar. **Kur** düğmesi dalı mevcut sürümlerin yanına kurar; hiçbir site kendiliğinden değişmez. Sonra istediğiniz siteye (Siteler sayfası) ya da varsayılan sürüme atarsınız. Aynı listede eski projeler için daha eski dallar da bulunur.
+
+Desteği biten bir dal kuruluysa sarı bir uyarı görünür. Siteleri yeni bir sürüme taşıdıktan sonra PHP sayfasındaki çöp kutusu simgesiyle kaldırabilirsiniz (varsayılan sürüm ve bir sitenin seçtiği sürüm kaldırılamaz). Komut satırı: `phpserver php available`, `phpserver php install 8.7`, `phpserver php remove 8.3`.
 
 ## Yerel ağda paylaşım (telefon, tablet, başka bilgisayar)
 
