@@ -14,14 +14,23 @@
   #define FileVersion AppVersion + ".0"
 #endif
 
+; Gelistirici bilgileri (kod imzalama sertifikasi alininca adla uyumlu tutulmali)
+#define Publisher "elfesyaesen"
+#define RepoURL "https://github.com/elfesyaesen/phpserver"
+
 [Setup]
 AppId={{7F794B03-A23E-4584-923C-CD3F41E11722}
 AppName=phpserver
 AppVersion={#AppVersion}
 AppVerName=phpserver {#AppVersion}
-AppPublisher=phpserver
-AppPublisherURL=https://github.com/elfesyaesen/phpserver
-AppUpdatesURL=https://github.com/elfesyaesen/phpserver/releases/latest
+AppPublisher={#Publisher}
+AppPublisherURL={#RepoURL}
+AppSupportURL={#RepoURL}/issues
+AppUpdatesURL={#RepoURL}/releases/latest
+AppCopyright=Copyright (c) 2026 {#Publisher}
+VersionInfoCompany={#Publisher}
+VersionInfoCopyright=Copyright (c) 2026 {#Publisher}
+VersionInfoProductName=phpserver
 VersionInfoVersion={#FileVersion}
 VersionInfoProductVersion={#FileVersion}
 VersionInfoProductTextVersion={#AppVersion}
