@@ -97,6 +97,9 @@ if (-not $cfg) {
 }
 Save-StackConfig $cfg
 New-Dir $cfg.sitesRoot
+# Panel ve servisler SYSTEM olarak calisir: kurulum klasorune sadece yoneticiler yazabilsin
+Protect-InstallAcl
+Write-Ok 'Klasor izinleri ayarlandi (sadece yoneticiler degistirebilir)'
 
 # 3) Port kontrolu (erken uyar)
 foreach ($p in $cfg.ports.http, $cfg.ports.https, $cfg.ports.db) {
@@ -178,8 +181,11 @@ if (-not $NoPath) {
 # 8) Baslat
 if (-not $NoStart) {
     Say 'Baslatiliyor'
-    Start-Component 'mariadb'
-    Start-Component 'apache'
+    # Guncellemede calisan servisler eski program/ayarla calisiyor olabilir: yeniden baslat
+    foreach ($comp in 'mariadb', 'apache') {
+        if ((Get-ComponentState $comp) -eq 'calisiyor') { Stop-Component $comp }
+        Start-Component $comp
+    }
 }
 
 Say 'Panel'

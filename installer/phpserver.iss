@@ -63,6 +63,15 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "downloads\*"; Flags: recu
 Source: "{#SourceDir}\downloads\*"; DestDir: "{app}\downloads"; Flags: ignoreversion nocompression
 Source: "precheck.ps1"; Flags: dontcopy
 
+; Guncellemede paketten kaldirilmis dosyalar kalmasin: program klasorleri bastan kopyalanir
+; (veriler, ayarlar, sertifikalar ve indirilen surumler bu klasorlerde degildir)
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\panel"
+Type: filesandordirs; Name: "{app}\core"
+Type: filesandordirs; Name: "{app}\templates"
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\manifest"
+
 [INI]
 Filename: "{commondesktop}\phpserver Panel.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://127.0.0.1:7070/"
 Filename: "{commondesktop}\phpserver Panel.url"; Section: "InternetShortcut"; Key: "IconFile"; String: "{app}\phpserver.ico"
@@ -72,7 +81,8 @@ Filename: "{commondesktop}\phpserver Panel.url"; Section: "InternetShortcut"; Ke
 Type: files; Name: "{commondesktop}\phpserver Panel.url"
 
 [Run]
-Filename: "http://127.0.0.1:7070/"; Description: "phpserver Panelini aç"; Flags: postinstall shellexec nowait skipifsilent runasoriginaluser
+; Panel acici yonetici olarak calisir (kurulum zaten yonetici): tek kullanimlik giris koduyla paneli acar
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\bin\phpserver-panel.ps1"""; Description: "phpserver Panelini aç"; Flags: postinstall nowait skipifsilent runhidden runascurrentuser
 
 [Code]
 const
@@ -112,9 +122,9 @@ begin
       '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\precheck.ps1') + '" -Root "' + ExpandConstant('{app}') + '"',
       '', SW_HIDE, ewWaitUntilTerminated, RC, Output) then
     exit;   { kontrol calismazsa kurulumu engelleme; install.ps1 de kontrol eder }
-  if RC = 0 then
+  { 0: portlar bos, 1: dolu, diger: kontrol yapilamadi (engelleme) }
+  if RC <> 1 then
     exit;
-  Result := False;
   for I := 0 to GetArrayLength(Output.StdOut) - 1 do
   begin
     Line := Trim(Output.StdOut[I]);
@@ -128,6 +138,8 @@ begin
     Hint := Copy(Line, P + 1, MaxInt);
     Msg := Msg + '•  Port ' + Port + ':  ' + Prog + #13#10 + '    ' + Hint + #13#10#13#10;
   end;
+  { dolu port satiri yoksa kontrol saglikli calismamistir: engelleme }
+  Result := Msg = '';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -271,7 +283,12 @@ begin
       Mode := '-RemoveData'
     else
       Mode := '-RemoveBinaries';
-    Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\uninstall.ps1') + '" -Root "' + ExpandConstant('{app}') + '" ' + Mode,
-      '', SW_HIDE, ewWaitUntilTerminated, RC);
+    if not Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\uninstall.ps1') + '" -Root "' + ExpandConstant('{app}') + '" ' + Mode,
+      '', SW_HIDE, ewWaitUntilTerminated, RC) then
+      RC := -1;
+    if RC <> 0 then
+      SuppressibleMsgBox('Kaldırma sırasında bazı adımlar tamamlanamadı.' + #13#10#13#10 +
+        'Ayrıntılar: ' + ExpandConstant('{%TEMP}\phpserver-uninstall.log') + #13#10#13#10 +
+        'Kalan dosyaları C:\phpserver klasöründen elle silebilirsiniz.', mbError, MB_OK, IDOK);
   end;
 end;

@@ -5,20 +5,25 @@
  * Tum islemler bin\phpserver.ps1 uzerinden yapilir; panelin kendi is mantigi yoktur.
  *
  * Guvenlik:
- *  - Sadece 127.0.0.1 dinlenir.
- *  - Host basligi kontrol edilir (DNS rebinding'e karsi).
- *  - API cagrilari X-Phpserver-Token basligi ister. Ozel baslik, baska sitelerin
- *    tarayici uzerinden istek gondermesini (CSRF) engeller; token sadece panelin
- *    kendi sayfasina gomulur.
+ *  - Sadece 127.0.0.1 dinlenir; Host basligi kontrol edilir (DNS rebinding'e karsi).
+ *  - Giris: bin\phpserver-panel.ps1 yonetici onayiyla (UAC) tek kullanimlik bir kod uretir
+ *    (config\panel-login, sadece Administrators/SYSTEM). /login?c=KOD bu kodu bir kez kabul eder ve
+ *    30 gunluk oturum cerezi verir (HttpOnly, SameSite=Strict). Sayfada hicbir gizli bilgi yoktur;
+ *    oturumu olmayan istemci (yerel baska bir kullanici/program dahil) sadece giris sayfasini gorur.
+ *  - API ayrica X-Phpserver basligi ister (CSRF'e karsi ikinci kat).
  */
 declare(strict_types=1);
 
 // Not: dosya duzeyindeki const'lar calisma aninda tanimlanir; exit'ten once olmalilar.
 const ROOT = __DIR__ . '/..';
-const RE_BRANCH = '/^\d+\.\d+$/';
-const RE_BRANCH_OR_DEFAULT = '/^(\d+\.\d+|default)$/';
-const RE_NAME = '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/';
-const RE_TARGET = '/^(apache|mariadb|all)$/';
+// D bayragi: $ sondaki satir sonunu kabul etmesin ("8.4\n" gecersiz)
+const RE_BRANCH = '/^\d+\.\d+$/D';
+const RE_BRANCH_OR_DEFAULT = '/^(\d+\.\d+|default)$/D';
+const RE_NAME = '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/D';
+const RE_TARGET = '/^(apache|mariadb|all)$/D';
+const COOKIE = 'phpserver_session';
+const SESSION_TTL = 30 * 86400;
+const LOGIN_TTL = 120;
 
 ini_set('display_errors', '0');
 
@@ -29,20 +34,28 @@ if (!in_array($host, ["127.0.0.1:$port", "localhost:$port"], true)) {
     exit('Forbidden');
 }
 
-$token = trim((string) @file_get_contents(ROOT . '/config/panel.token'));
-if ($token === '') {
-    http_response_code(500);
-    exit('config/panel.token yok. install.ps1 calistirin.');
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+
+if ($path === '/login') {
+    login((string) ($_GET['c'] ?? ''));
+    exit;
 }
 
-$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$authed = session_ok();
 
 if ($path === '/api') {
     header('Content-Type: application/json; charset=utf-8');
-    header('Cache-Control: no-store');
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($token, $_SERVER['HTTP_X_PHPSERVER_TOKEN'] ?? '')) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || ($_SERVER['HTTP_X_PHPSERVER'] ?? '') !== '1') {
         http_response_code(403);
         echo json_encode(['ok' => false, 'output' => 'Yetkisiz istek']);
+        exit;
+    }
+    if (!$authed) {
+        http_response_code(401);
+        echo json_encode(['ok' => false, 'auth' => true, 'output' => 'Oturum yok ya da süresi doldu']);
         exit;
     }
     $in = json_decode((string) file_get_contents('php://input'), true) ?: [];
@@ -64,10 +77,85 @@ if ($path !== '/') {
 }
 
 header('Content-Type: text/html; charset=utf-8');
-header('Cache-Control: no-store');
-header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'");
-render_page($token);
+header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'");
+if ($authed) {
+    render_page();
+} else {
+    render_login();
+}
 exit;
+
+// ---------------------------------------------------------------- oturum
+
+function session_dir(): string
+{
+    return ROOT . '/config/panel-sessions';
+}
+
+function session_ok(): bool
+{
+    $id = (string) ($_COOKIE[COOKIE] ?? '');
+    if (!preg_match('/^[a-f0-9]{64}$/D', $id)) {
+        return false;
+    }
+    $f = session_dir() . '/' . hash('sha256', $id);
+    clearstatcache(true, $f);
+    if (!is_file($f)) {
+        return false;
+    }
+    if (time() - (int) filemtime($f) > SESSION_TTL) {
+        @unlink($f);
+        return false;
+    }
+    return true;
+}
+
+function login(string $code): void
+{
+    header('Content-Type: text/html; charset=utf-8');
+    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'");
+    if (!preg_match('/^[a-f0-9]{64}$/D', $code)) {
+        render_login('Giriş bağlantısı geçersiz.');
+        return;
+    }
+    $f = ROOT . '/config/panel-login/' . $code;
+    clearstatcache(true, $f);
+    // tek kullanimlik: once silinir, sonra kontrol edilir (ayni kod ikinci kez kullanilamaz)
+    $ok = is_file($f) && (time() - (int) filemtime($f)) <= LOGIN_TTL;
+    if (is_file($f) && !@unlink($f)) {
+        $ok = false;
+    }
+    if (!$ok) {
+        render_login('Giriş bağlantısının süresi doldu. Aşağıdaki düğmeyle tekrar açın.');
+        return;
+    }
+    $dir = session_dir();
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700, true);
+    }
+    // suresi gecmis oturumlari temizle
+    foreach ((array) glob($dir . '/*') as $old) {
+        if (is_file($old) && time() - (int) filemtime($old) > SESSION_TTL) {
+            @unlink($old);
+        }
+    }
+    $id = bin2hex(random_bytes(32));
+    if (file_put_contents($dir . '/' . hash('sha256', $id), '') === false) {
+        render_login('Oturum oluşturulamadı (config\\panel-sessions yazılamıyor).');
+        return;
+    }
+    setcookie(COOKIE, $id, ['expires' => time() + SESSION_TTL, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+    header('Location: /', true, 303);
+}
+
+function logout(): void
+{
+    $id = (string) ($_COOKIE[COOKIE] ?? '');
+    if (preg_match('/^[a-f0-9]{64}$/D', $id)) {
+        @unlink(session_dir() . '/' . hash('sha256', $id));
+    }
+    setcookie(COOKIE, '', ['expires' => 1, 'path' => '/', 'httponly' => true, 'samesite' => 'Strict']);
+}
 
 // ---------------------------------------------------------------- API
 
@@ -124,6 +212,10 @@ function need(array $in, string $key, string $pattern, string $label): string
 function api(string $action, array $in): array
 {
     switch ($action) {
+        case 'logout':
+            logout();
+            return ['ok' => true, 'output' => 'Oturum kapatıldı'];
+
         case 'state':
             $r = ps(['json']);
             if (!$r['ok']) {
@@ -147,7 +239,7 @@ function api(string $action, array $in): array
             $args = ['site', 'add', need($in, 'name', RE_NAME, 'site adi')];
             $p = trim((string) ($in['path'] ?? ''));
             if ($p !== '') {
-                if (!preg_match('/^[A-Za-z]:\\\\[^"<>|?*]*$/', $p)) {
+                if (!preg_match('/^[A-Za-z]:\\\\[^"<>|?*\r\n]*$/D', $p)) {
                     throw new InvalidArgumentException('Klasor tam yol olmali (ornek C:\\public_html\\projem)');
                 }
                 array_push($args, '-path', $p);
@@ -156,7 +248,8 @@ function api(string $action, array $in): array
             array_push($args, '-php', need(['v' => $php], 'v', RE_BRANCH_OR_DEFAULT, 'surum'));
             $d = trim((string) ($in['docroot'] ?? ''));
             if ($d !== '') {
-                if (!preg_match('/^[A-Za-z0-9_.\\\\\/-]+$/', $d) || str_contains($d, '..')) {
+                // proje klasorune gore goreli yol (ornek: public, web/public); "-" ile baslayamaz
+                if (!preg_match('/^[A-Za-z0-9_.\\\\\/-]+$/D', $d) || str_contains($d, '..') || $d[0] === '-') {
                     throw new InvalidArgumentException('Gecersiz belge koku');
                 }
                 array_push($args, '-docroot', $d);
@@ -224,7 +317,7 @@ function api(string $action, array $in): array
             return $r;
 
         case 'log':
-            $which = need($in, 'which', '/^(apache|mariadb|php-\d+\.\d+|site-[a-z0-9-]+)$/', 'log');
+            $which = need($in, 'which', '/^(apache|mariadb|php-\d+\.\d+|site-[a-z0-9-]+)$/D', 'log');
             return ['ok' => true, 'content' => tail(log_path($which), 300)];
 
         default:
@@ -278,9 +371,38 @@ function tail(string $file, int $lines): string
 }
 
 // ---------------------------------------------------------------- arayuz
-// Arayuz panel/ui.html dosyasindadir; token yer tutucusu burada doldurulur.
-function render_page(string $token): void
+// Arayuz panel/ui.html dosyasindadir.
+function render_page(): void
 {
-    $html = (string) file_get_contents(__DIR__ . '/ui.html');
-    echo str_replace('{{TOKEN}}', htmlspecialchars($token, ENT_QUOTES), $html);
+    readfile(__DIR__ . '/ui.html');
+}
+
+// Oturumu olmayanlara gosterilen sayfa: gizli bilgi icermez. Dugme phpserver-panel:// baglantisiyla
+// bin\phpserver-panel.ps1'i calistirir (UAC onayi -> tek kullanimlik kod -> /login).
+function render_login(string $error = ''): void
+{
+    $err = $error === '' ? '' : '<p class="err">' . htmlspecialchars($error, ENT_QUOTES) . '</p>';
+    echo <<<HTML
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>phpserver Paneli</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--text:#1d2129;--muted:#626a78;--line:#e3e6ea;--accent:#4f46e5}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a20;--text:#e7e9ee;--muted:#9aa2b1;--line:#262a33;--accent:#818cf8}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px}
+.card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.06)}
+.logo{width:44px;height:44px;border-radius:12px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:700;margin-bottom:18px}
+h1{font-size:20px;margin:0 0 6px}p{margin:0 0 14px;color:var(--muted)}
+.btn{display:block;text-align:center;background:var(--accent);color:#fff;text-decoration:none;font-weight:600;padding:11px 16px;border-radius:10px;margin:20px 0 12px}
+.btn:hover{filter:brightness(1.08)}small{color:var(--muted);font-size:12.5px}
+.err{background:color-mix(in srgb,#dc2626 12%,transparent);color:#dc2626;border-radius:8px;padding:9px 12px;font-size:13.5px}
+</style></head><body><main class="card">
+<div class="logo">ps</div>
+<h1>phpserver Paneli</h1>
+<p>Panel bilgisayarınızdaki sunucu ayarlarını değiştirebildiği için açılırken bir kez yönetici izni ister. İzin verdiğinizde bu tarayıcıda 30 gün boyunca tekrar sorulmaz.</p>
+$err
+<a class="btn" href="phpserver-panel://open">Paneli aç</a>
+<small>Windows izin sorduğunda “Evet” deyin. Düğme çalışmazsa Başlat menüsünden <b>phpserver Panel</b> kısayolunu ya da yönetici terminalinde <b>phpserver panel</b> komutunu kullanın.</small>
+</main></body></html>
+HTML;
 }

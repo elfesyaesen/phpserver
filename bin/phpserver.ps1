@@ -116,10 +116,8 @@ try {
         'tld' { if (-not $sub) { Write-Host ".$((Get-StackConfig).tld)" } else { Set-Tld $sub } }
         'json' { Get-StackState | ConvertTo-Json -Depth 8 -Compress }
         'panel' {
-            $c = Get-StackConfig
-            $port = 7070
-            if ($c.ports.PSObject.Properties.Name -contains 'panel') { $port = $c.ports.panel }
-            Start-Process "http://127.0.0.1:$port/"
+            # yonetici terminalinde dogrudan giris koduyla acar; degilse giris sayfasi acilir
+            Open-Panel
         }
 
         'php' {

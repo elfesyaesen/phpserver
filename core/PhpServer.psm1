@@ -803,10 +803,17 @@ $script:LanFirewallName = 'phpserver - yerel ag paylasimi'
 function Get-LanSettings($Config) {
     $l = $null
     if ($Config.PSObject.Properties.Name -contains 'lan') { $l = $Config.lan }
+    $names = @()
+    if ($l) { $names = @($l.PSObject.Properties.Name) }
+    # Not: diziyi "if" ifadesiyle uretmeyin; PowerShell 0/1 elemanli diziyi $null/tek degere cevirir
+    $ips = @()
+    if ($names -contains 'ips' -and $l.ips) { $ips = @($l.ips) }
+    $port = 8000
+    if ($names -contains 'port' -and $l.port) { $port = [int]$l.port }
     [pscustomobject]@{
-        enabled = [bool]($l -and $l.enabled)
-        port    = if ($l -and $l.port) { [int]$l.port } else { 8000 }
-        ips     = if ($l -and $l.ips) { @($l.ips) } else { @() }
+        enabled = [bool]($names -contains 'enabled' -and $l.enabled)
+        port    = $port
+        ips     = $ips
     }
 }
 
@@ -966,12 +973,60 @@ function Disable-Lan {
 
 function Get-LanState($Config) {
     $lan = Get-LanSettings $Config
-    $ip = if ($lan.ips.Count) { $lan.ips[0] } else { '' }
+    $ips = @($lan.ips)
+    $ip = ''
+    if ($ips.Count) { $ip = [string]$ips[0] }
     [pscustomobject]@{
         enabled        = $lan.enabled
         ip             = [string]$ip
-        ips            = @($lan.ips)
+        ips            = $ips
         publicNetworks = @(if ($lan.enabled) { Get-PublicNetworks })
+    }
+}
+
+function Get-PanelPort {
+    try {
+        $c = Get-StackConfig
+        if ($c.ports.PSObject.Properties.Name -contains 'panel') { return [int]$c.ports.panel }
+    } catch { }
+    7070
+}
+
+# Panele giris: sadece yonetici (UAC onayi) tek kullanimlik kod uretebilir. Kod dosyasi config\panel-login
+# altindadir (sadece Administrators/SYSTEM erisir); panel kodu bir kez kabul edip 30 gunluk oturum cerezi verir.
+function New-PanelLoginUrl {
+    Assert-Admin
+    $dir = Join-Root 'config' 'panel-login'
+    New-Dir $dir
+    Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddMinutes(-5) } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $code = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
+    [IO.File]::WriteAllText((Join-Path $dir $code), '')
+    "http://127.0.0.1:$(Get-PanelPort)/login?c=$code"
+}
+
+# Paneli tarayicida acar. Yonetici olarak calisiyorsa giris koduyla acar. explorer.exe uzerinden acilir:
+# tarayici yonetici olarak degil, normal kullanici olarak calisir.
+function Open-Panel {
+    $url = if (Test-Admin) { New-PanelLoginUrl } else { "http://127.0.0.1:$(Get-PanelPort)/" }
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList "`"$url`""
+}
+
+# Kurulum klasoru izinleri: C:\ kokunden gelen "Authenticated Users: Degistir" izni kaldirilir.
+# Panel ve servisler SYSTEM olarak calistigi icin bu klasore sadece yoneticiler yazabilmelidir.
+# config (oturumlar, giris kodlari, veritabani sifresi), data (veritabanlari) ve ssl (anahtarlar) okunamaz.
+function Protect-InstallAcl {
+    Assert-Admin
+    $adm = '*S-1-5-32-544:(OI)(CI)F'; $sys = '*S-1-5-18:(OI)(CI)F'; $usr = '*S-1-5-32-545:(OI)(CI)RX'
+    $r = Invoke-Native 'icacls.exe' @($script:Root, '/inheritance:r', '/grant:r', $adm, $sys, $usr, '/Q')
+    if ($r.Code -ne 0) { throw "Kurulum klasoru izinleri ayarlanamadi: $($r.Output)" }
+    foreach ($d in 'config', 'data', 'ssl') {
+        $p = Join-Root $d
+        New-Dir $p
+        $r = Invoke-Native 'icacls.exe' @($p, '/inheritance:r', '/grant:r', $adm, $sys, '/Q')
+        if ($r.Code -ne 0) { throw "$p izinleri ayarlanamadi: $($r.Output)" }
     }
 }
 
@@ -981,12 +1036,10 @@ function Register-Panel {
     $c = Get-StackConfig
     $port = 7070
     if ($c.ports.PSObject.Properties.Name -contains 'panel') { $port = $c.ports.panel }
-    $tokenFile = Join-Root 'config' 'panel.token'
-    if (-not (Test-Path $tokenFile)) {
-        $bytes = New-Object byte[] 32
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        Write-TextFile $tokenFile (($bytes | ForEach-Object { $_.ToString('x2') }) -join '')
-    }
+    # eski surumlerin sayfaya gomulen anahtari artik kullanilmiyor
+    Remove-Item (Join-Root 'config' 'panel.token') -Force -ErrorAction SilentlyContinue
+    New-Dir (Join-Root 'config' 'panel-login')
+    New-Dir (Join-Root 'config' 'panel-sessions')
     $php = Join-Root 'php' 'default' 'php.exe'
     $panel = Join-Root 'panel'
     $action = New-ScheduledTaskAction -Execute $php -Argument "-n -S 127.0.0.1:$port -t `"$panel`" `"$panel\router.php`"" -WorkingDirectory $panel
@@ -1009,19 +1062,24 @@ function Register-Panel {
     Write-Ok "Panel: http://127.0.0.1:$port/  (Baslat menusu: phpserver Panel)"
 }
 
-# phpserver:// baglantisi -> bin\phpserver-hosts.ps1 (kullanicinin oturumunda, UAC onayiyla hosts esitler).
-# Baglantidaki hicbir deger betige verilmez: tek ve sabit bir is yapar.
+# Baglanti protokolleri (kullanicinin oturumunda, UAC onayiyla calisir). Baglantidaki hicbir deger betige
+# verilmez: her biri tek ve sabit bir is yapar.
+#   phpserver://        -> bin\phpserver-hosts.ps1 : hosts kayitlarini esitler
+#   phpserver-panel://  -> bin\phpserver-panel.ps1 : panele giris (tek kullanimlik kod)
 function Register-HostsProtocol {
-    $k = 'HKLM:\SOFTWARE\Classes\phpserver'
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $script = Join-Root 'bin' 'phpserver-hosts.ps1'
-    New-Item -Path "$k\shell\open\command" -Force | Out-Null
-    Set-Item -Path $k -Value 'URL:phpserver'
-    New-ItemProperty -Path $k -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
-    Set-Item -Path "$k\shell\open\command" -Value "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    foreach ($p in @(@('phpserver', 'phpserver-hosts.ps1'), @('phpserver-panel', 'phpserver-panel.ps1'))) {
+        $k = "HKLM:\SOFTWARE\Classes\$($p[0])"
+        $script = Join-Root 'bin' $p[1]
+        New-Item -Path "$k\shell\open\command" -Force | Out-Null
+        Set-Item -Path $k -Value "URL:$($p[0])"
+        New-ItemProperty -Path $k -Name 'URL Protocol' -Value '' -PropertyType String -Force | Out-Null
+        Set-Item -Path "$k\shell\open\command" -Value "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    }
 }
 
 function Unregister-HostsProtocol {
+    Remove-Item -Path 'HKLM:\SOFTWARE\Classes\phpserver-panel' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'HKLM:\SOFTWARE\Classes\phpserver' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
@@ -1451,7 +1509,7 @@ function Remove-HostsEntry([string]$Domain) {
 
 function Test-HostsEntry([string]$Domain, [string[]]$Lines) {
     if ($null -eq $Lines) { $Lines = Get-HostsLines }
-    [bool]($Lines | Where-Object { $_ -notmatch '^\s*#' -and $_ -match "^\s*127\.0\.0\.1\s.*\b$([regex]::Escape($Domain))(\s|$)" })
+    [bool]($Lines | Where-Object { $_ -notmatch '^\s*#' -and $_ -match "^\s*127\.0\.0\.1(\s+\S+)*?\s+$([regex]::Escape($Domain))(\s|#|$)" })
 }
 
 # hosts yazilamadiginda (antivirus vb.) cikan isaret. Panel bu satiri gorunce kullanicidan
@@ -1508,6 +1566,19 @@ function Test-PublicDomain([string]$Domain) {
     } catch { return $false }
 }
 
+# Proje klasoru olarak kullanilamayacak yerler: surucu koku, phpserver'in kendisi, Windows ve Program Files
+function Assert-SitePath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    # Apache <Directory> yolunda * ? [ ] joker sayilir: site 403 verir
+    if ($full -match '[\[\]*?"]') { throw "Klasor yolunda [ ] * ? karakterleri kullanilamaz (Apache desteklemiyor): $full. Klasoru yeniden adlandirin." }
+    if ($full.TrimEnd('\') -eq ([IO.Path]::GetPathRoot($full)).TrimEnd('\')) { throw "Surucu koku ($full) proje klasoru olamaz. Ornek: C:\public_html\projem" }
+    $deny = @($script:Root, $env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData) | Where-Object { $_ }
+    foreach ($d in $deny) {
+        $d = $d.TrimEnd('\')
+        if ($full.TrimEnd('\') -eq $d -or $full.StartsWith($d + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "$full proje klasoru olamaz (sistem klasoru: $d). Ornek: C:\public_html\projem" }
+    }
+}
+
 function Add-Site {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -1525,19 +1596,29 @@ function Add-Site {
 
     $domain = "$Name.$($c.tld)"
     if (-not $Path) { $Path = Join-Path $c.sitesRoot $Name }
+    # Not: once kontrol, sonra sondaki \ silinir ('C:\' -> 'C:' surucunun gecerli klasoru demektir)
     $Path = [IO.Path]::GetFullPath($Path)
+    Assert-SitePath $Path
+    $Path = $Path.TrimEnd('\')
     if ($DocRoot) {
-        $docroot = if ([IO.Path]::IsPathRooted($DocRoot)) { $DocRoot } else { Join-Path $Path $DocRoot }
-    } elseif (Test-Path (Join-Path $Path 'public\index.php')) {
+        # "/public" ya da "\public" (Linux/Laravel rehberlerindeki yazim) proje klasorune goredir
+        $rel = $DocRoot.Trim().TrimStart('\', '/')
+        $docroot = if ($DocRoot -match '^[A-Za-z]:') { $DocRoot } elseif ($rel) { Join-Path $Path $rel } else { $Path }
+    } elseif (Test-Path -LiteralPath (Join-Path $Path 'public\index.php')) {
         $docroot = Join-Path $Path 'public'
         Write-Info 'public\ klasoru bulundu, belge koku olarak kullaniliyor'
     } else { $docroot = $Path }
-    $docroot = [IO.Path]::GetFullPath($docroot)
-    if (-not (Test-Path $Path)) { New-Dir $Path; Write-Info "Klasor olusturuldu: $Path" }
-    # Belge koku yoksa olusturulur ve icine ornek bir index.php konur (mevcut dosyalara dokunulmaz)
-    if (-not (Test-Path $docroot)) { New-Dir $docroot; Write-Info "Belge koku olusturuldu: $docroot" }
-    if (-not (Get-ChildItem $docroot -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-        Write-TextFile (Join-Path $docroot 'index.php') "<?php`r`necho '<h1>$domain calisiyor</h1><p>PHP ' . PHP_VERSION . '</p>';`r`n"
+    $docroot = [IO.Path]::GetFullPath($docroot).TrimEnd('\')
+    if ($docroot -match '[\[\]*?"]') { throw "Belge koku yolunda [ ] * ? karakterleri kullanilamaz (Apache desteklemiyor): $docroot" }
+    if (-not ($docroot -eq $Path -or $docroot.StartsWith($Path + '\', [StringComparison]::OrdinalIgnoreCase))) {
+        throw "Belge koku proje klasorunun icinde olmali: $docroot (proje klasoru: $Path)"
+    }
+    if (-not (Test-Path -LiteralPath $Path)) { New-Dir $Path; Write-Info "Klasor olusturuldu: $Path" }
+    # Belge koku yoksa olusturulur; bossa icine ornek bir index.php konur (mevcut dosyalara dokunulmaz)
+    if (-not (Test-Path -LiteralPath $docroot)) { New-Dir $docroot; Write-Info "Belge koku olusturuldu: $docroot" }
+    $sample = Join-Path $docroot 'index.php'
+    if (-not (Get-ChildItem -LiteralPath $docroot -Force -ErrorAction SilentlyContinue | Select-Object -First 1) -and -not (Test-Path -LiteralPath $sample)) {
+        Write-TextFile $sample "<?php`r`necho '<h1>$domain calisiyor</h1><p>PHP ' . PHP_VERSION . '</p>';`r`n"
     }
 
     if (Test-PublicDomain $domain) {

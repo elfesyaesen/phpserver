@@ -14,7 +14,7 @@ Siteler `https://<ad>.local` adresinde açılır.
 ## Kurulum
 
 1. XAMPP, WAMP veya Laragon açıksa kapatın.
-2. [Son sürümü indirin](https://github.com/elfesyaesen/phpserver/releases/latest) ve `phpserver-setup-<tarih>.exe` dosyasına çift tıklayın.
+2. [Son sürümü indirin](https://github.com/elfesyaesen/phpserver/releases/latest) ve `phpserver-setup-<sürüm>.exe` dosyasına çift tıklayın.
 3. Windows "Bu uygulamanın cihazınızda değişiklik yapmasına izin vermek istiyor musunuz?" diye sorarsa **Evet** deyin.
 4. **İleri → Kur** düğmelerine basın ve 1-3 dakika bekleyin.
 5. **Son** düğmesine basın. Panel tarayıcıda açılır.
@@ -25,11 +25,13 @@ Masaüstünde **phpserver Panel** kısayolu oluşur. Her şey `C:\phpserver` alt
 
 **Site eklerken "Yönetici izni gerekiyor" penceresi çıkarsa:** Antivirüs programınız arka planda hosts dosyasının değiştirilmesine izin vermiyor demektir. **Yönetici izni ver** düğmesine basın; tarayıcı sorarsa **Aç**, Windows sorarsa **Evet**, antivirüs sorarsa **İzin ver** deyin. Bu bir kez yapılır; panel gerisini kendisi tamamlar.
 
-**"Portları başka bir program kullanıyor" uyarısı çıkarsa:** Pencerede yazan programı kapatıp **Yeniden Dene** deyin.
+**"Portları başka bir program kullanıyor" uyarısı çıkarsa:** Pencerede yazan programı kapatıp **Yeniden Dene** deyin. Program kapatılamıyorsa (ör. IIS) phpserver'ı farklı portlarla kurabilirsiniz; bkz. [Komut satırıyla kurulum](#komut-satırıyla-kurulum-ileri-düzey). Sonraki güncellemeler seçtiğiniz portları kullanır.
+
+**İnternet bağlantısı:** Kurulum dosyası Apache, PHP ve MariaDB'yi içinde taşır. Bilgisayarda güncel Visual C++ çalışma zamanı yoksa kurulum onu Microsoft'tan indirir; bu durumda internet gerekir.
 
 ### Kaldırma
 
-**Ayarlar → Uygulamalar → phpserver → Kaldır.** Kaldırırken veritabanlarının da silinip silinmeyeceği sorulur. **Hayır** derseniz veritabanları ve ayarlar kalır; tekrar kurduğunuzda geri gelir.
+**Ayarlar → Uygulamalar → phpserver → Kaldır.** Kaldırırken veritabanlarının da silinip silinmeyeceği sorulur. **Hayır** derseniz veritabanları ve ayarlar kalır; tekrar kurduğunuzda geri gelir. Her iki durumda da phpserver'ın sertifika otoritesi Windows'un güven listesinden çıkarılır. Bir adım tamamlanamazsa kaldırıcı bunu söyler; ayrıntılar `%TEMP%\phpserver-uninstall.log` dosyasındadır.
 
 ### Komut satırıyla kurulum (ileri düzey)
 
@@ -38,6 +40,8 @@ Zip paketinden: yönetici PowerShell'de `powershell -ExecutionPolicy Bypass -Fil
 ## Panel
 
 **Başlat menüsü → phpserver Panel** ya da `phpserver panel` → http://127.0.0.1:7070
+
+Panel bilgisayardaki sunucu ayarlarını değiştirebildiği için ilk açılışta **Paneli aç** düğmesiyle bir kez yönetici izni ister (Windows sorduğunda **Evet**). Sonra bu tarayıcıda 30 gün boyunca tekrar sorulmaz. Paylaşılan bir bilgisayarda işiniz bitince sol alttaki **Oturumu kapat**'a basın.
 
 Panelden yapabilecekleriniz:
 
