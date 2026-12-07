@@ -36,6 +36,20 @@ if (!in_array($host, ["127.0.0.1:$port", "localhost:$port"], true)) {
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
+// Sekme simgesi: phpserver.ico (kurulum klasorunde)
+if ($path === '/favicon.ico') {
+    $ico = ROOT . '/phpserver.ico';
+    if (!is_file($ico)) {
+        http_response_code(404);
+        exit;
+    }
+    header('Content-Type: image/x-icon');
+    header('Cache-Control: public, max-age=86400');
+    header('X-Content-Type-Options: nosniff');
+    readfile($ico);
+    exit;
+}
+
 // Panelle gelen font (gizli bilgi degil; giris sayfasi da kullanir). Sadece bu dosya sunulur.
 if ($path === '/assets/InterVariable.woff2') {
     header('Content-Type: font/woff2');
