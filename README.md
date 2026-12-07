@@ -145,6 +145,8 @@ Notlar:
 
 [MIT](LICENSE)
 
+Panelde kullanılan üçüncü taraf dosyalar: [Inter](https://rsms.me/inter) yazı tipi (SIL Open Font License, `panel/assets/Inter-LICENSE.txt`) ve [Lucide](https://lucide.dev) simgeleri (ISC, `panel/assets/Lucide-LICENSE.txt`).
+
 ## Paketi hazırlayanlar için
 
 ```powershell

@@ -35,6 +35,16 @@ if (!in_array($host, ["127.0.0.1:$port", "localhost:$port"], true)) {
 }
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+
+// Panelle gelen font (gizli bilgi degil; giris sayfasi da kullanir). Sadece bu dosya sunulur.
+if ($path === '/assets/InterVariable.woff2') {
+    header('Content-Type: font/woff2');
+    header('Cache-Control: public, max-age=31536000, immutable');
+    header('X-Content-Type-Options: nosniff');
+    readfile(__DIR__ . '/assets/InterVariable.woff2');
+    exit;
+}
+
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
@@ -77,7 +87,7 @@ if ($path !== '/') {
 }
 
 header('Content-Type: text/html; charset=utf-8');
-header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'");
+header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; form-action 'none'");
 if ($authed) {
     render_page();
 } else {
@@ -113,7 +123,7 @@ function session_ok(): bool
 function login(string $code): void
 {
     header('Content-Type: text/html; charset=utf-8');
-    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'");
+    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; form-action 'none'");
     if (!preg_match('/^[a-f0-9]{64}$/D', $code)) {
         render_login('Giriş bağlantısı geçersiz.');
         return;
@@ -387,9 +397,10 @@ function render_login(string $error = ''): void
 <html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>phpserver Paneli</title>
 <style>
+@font-face{font-family:"Inter";font-weight:100 900;font-display:swap;src:url("/assets/InterVariable.woff2") format("woff2")}
 :root{color-scheme:light dark;--bg:#f4f5f7;--card:#fff;--text:#1d2129;--muted:#626a78;--line:#e3e6ea;--accent:#4f46e5}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a20;--text:#e7e9ee;--muted:#9aa2b1;--line:#262a33;--accent:#818cf8}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:15px/1.55 "Inter","Segoe UI",system-ui,sans-serif;font-feature-settings:"cv11","ss03";padding:24px}
 .card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.06)}
 .logo{width:44px;height:44px;border-radius:12px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:700;margin-bottom:18px}
 h1{font-size:20px;margin:0 0 6px}p{margin:0 0 14px;color:var(--muted)}
