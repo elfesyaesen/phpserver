@@ -828,13 +828,22 @@ function Test-PrivateIPv4([string]$Ip) {
     $Ip -match '^10\.' -or $Ip -match '^192\.168\.' -or $Ip -match '^172\.(1[6-9]|2\d|3[01])\.'
 }
 
-# Bilgisayarin ozel ag IPv4 adresleri; varsayilan agi (gateway'i olan) en basta
+# Bilgisayarin ozel ag IPv4 adresleri; varsayilan agi (gateway'i olan) en basta.
+# Not: .NET kullanilir; Get-NetIPConfiguration panelin her yenilemesinde ~3 sn suruyordu (bu ~50 ms).
 function Get-LanAddresses {
-    $primary = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
-        ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { Test-PrivateIPv4 $_ })
-    $all = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.AddressState -eq 'Preferred' } |
-        ForEach-Object { $_.IPAddress } | Where-Object { Test-PrivateIPv4 $_ })
-    @($primary + $all | Select-Object -Unique)
+    $primary = @(); $other = @()
+    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
+        $p = $n.GetIPProperties()
+        $hasGw = @($p.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and $_.Address.ToString() -ne '0.0.0.0' }).Count -gt 0
+        foreach ($u in $p.UnicastAddresses) {
+            if ($u.Address.AddressFamily -ne 'InterNetwork') { continue }
+            $ip = $u.Address.ToString()
+            if (-not (Test-PrivateIPv4 $ip)) { continue }
+            if ($hasGw) { $primary += $ip } else { $other += $ip }
+        }
+    }
+    @($primary + $other | Select-Object -Unique)
 }
 
 function Test-SiteLanShared($Site) {
