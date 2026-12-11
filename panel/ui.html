@@ -73,6 +73,7 @@ nav a:hover { background: var(--side-hover); text-decoration: none; }
 nav a.active { background: var(--side-active); color: #fff; }
 nav a.active svg { color: #9d9dff; }
 nav a .count { margin-left: auto; font-size: 12px; color: var(--side-muted); }
+nav a[hidden] { display: none; }
 nav a .badge { margin-left: auto; font-size: 11px; background: var(--accent); color: #fff; border-radius: 999px; padding: 1px 7px; font-weight: 600; }
 .side-foot { margin-top: auto; border-top: 1px solid #22262e; padding: 14px 6px 0; display: grid; gap: 8px; }
 .svc { display: flex; align-items: center; gap: 9px; font-size: 13px; padding: 0 6px; }
@@ -260,6 +261,8 @@ dialog textarea, dialog pre.viewer { width: 100%; height: 62vh; margin: 0; paddi
   <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
   <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
   <symbol id="i-ext" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
@@ -289,6 +292,8 @@ dialog textarea, dialog pre.viewer { width: 100%; height: 62vh; margin: 0; paddi
       <div class="sec">Ortam</div>
       <a href="#php" data-view="php" title="PHP"><svg><use href="#i-code"/></svg><span>PHP</span></a>
       <a href="#mariadb" data-view="mariadb" title="MariaDB"><svg><use href="#i-db"/></svg><span>MariaDB</span></a>
+      <a id="nav-pma" href="#" target="_blank" rel="noopener" title="phpMyAdmin" hidden><svg><use href="#i-table"/></svg><span>phpMyAdmin</span></a>
+      <a id="nav-mail" href="#" target="_blank" rel="noopener" title="Mailpit: projelerin gönderdiği e-postalar" hidden><svg><use href="#i-mail"/></svg><span>E-postalar</span></a>
       <div class="sec">Bakım</div>
       <a href="#updates" data-view="updates" title="Güncellemeler"><svg><use href="#i-refresh"/></svg><span>Güncellemeler</span><span class="badge" id="nav-upd" hidden></span></a>
       <a href="#tools" data-view="tools" title="Araçlar ve Loglar"><svg><use href="#i-tool"/></svg><span>Araçlar ve Loglar</span></a>
@@ -622,6 +627,12 @@ function render() {
   q('#app-ver').textContent = S.version ? 'phpserver ' + S.version : '';
   q('#sver-mariadb').textContent = S.mariadb.active;
   q('#nav-sites').textContent = S.sites.length || '';
+  const pmaLink = q('#nav-pma'), pma = S.phpmyadmin;
+  pmaLink.hidden = !(pma && pma.active);
+  if (pma) pmaLink.href = pma.url;
+  const mailLink = q('#nav-mail'), mp = S.mailpit;
+  mailLink.hidden = !(mp && mp.active);
+  if (mp) mailLink.href = mp.url;
   const upd = (S.updates && S.updates.items) || [];
   const updCount = upd.length + phpNewList().filter(n => n.newer).length;
   const nb = q('#nav-upd'); nb.hidden = !updCount; nb.textContent = updCount;
@@ -647,7 +658,7 @@ function renderOverview(root) {
 
   setKids(root,
     hostsBanner(),
-    upd.length ? el('div', { class: 'banner' }, icon('down'), el('span', {}, upd.length + ' güncelleme mevcut: ' + upd.map(u => (u.kind === 'php' ? 'PHP ' : u.kind === 'mariadb' ? 'MariaDB ' : u.kind === 'xdebug' ? 'Xdebug ' : 'Apache ') + u.latest).join(', ')),
+    upd.length ? el('div', { class: 'banner' }, icon('down'), el('span', {}, upd.length + ' güncelleme mevcut: ' + upd.map(u => KIND_NAMES[u.kind] + ' ' + u.latest).join(', ')),
       el('a', { class: 'btn sm', href: '#updates' }, 'Görüntüle')) : null,
     el('div', { class: 'grid stats' },
       stat('Apache', 'globe', (S.apache.version || '').split('-')[0], [status('apache'), svcButton('apache')]),
@@ -771,6 +782,14 @@ function renderPhp(root) {
     phpNewCard(true));
 }
 
+// phpMyAdmin: kuruluysa yeni sekmede acar, degilse kurar
+function pmaButton() {
+  const p = S.phpmyadmin;
+  if (p && p.active) return el('a', { class: 'btn sm primary', href: p.url, target: '_blank', rel: 'noopener', title: p.url }, icon('table'), 'phpMyAdmin');
+  if (p) return el('span', { style: 'color:var(--muted);font-size:12.5px' }, '"phpmyadmin" adlı bir site phpMyAdmin adresini kullanıyor');
+  return btn('phpMyAdmin kur', { cls: 'sm', onclick: () => run('pma-install', {}, { ok: 'phpMyAdmin kuruldu', msg: 'phpMyAdmin kuruluyor…' }) }, 'down');
+}
+
 function renderDb(root) {
   const c = S.config;
   const kv = (k, v, copyVal) => [el('dt', {}, k), el('dd', {}, v), copyVal != null ? btn('', { cls: 'ghost icon sm', title: 'Kopyala', onclick: () => copy(copyVal) }, 'copy') : el('span')];
@@ -786,7 +805,7 @@ function renderDb(root) {
             : btn('Bu sürüme geç', { cls: 'sm', onclick: () => confirmDlg('MariaDB ' + d.branch + ' sürümüne geçilsin mi?', 'Şu anki sürüm (' + S.mariadb.active + ') durdurulur ve ' + d.branch + ' başlatılır. ' + d.branch + ' kendi veritabanlarıyla açılır; mevcut veritabanlarınız silinmez, ' + S.mariadb.active + ' sürümüne döndüğünüzde yerinde olur.', 'Geç', () => run('db-use', { branch: d.branch }, { ok: 'MariaDB ' + d.branch + ' aktif', msg: 'MariaDB ' + d.branch + ' başlatılıyor…' })) })));
       })),
     el('div', { class: 'card' },
-      el('div', { class: 'card-h' }, el('h2', {}, 'Bağlantı bilgileri')),
+      el('div', { class: 'card-h' }, el('h2', {}, 'Bağlantı bilgileri'), el('div', { class: 'right' }, pmaButton())),
       el('div', { class: 'card-b' },
         el('dl', { class: 'kv', style: 'margin:0' },
           kv('Sunucu', '127.0.0.1', '127.0.0.1'), kv('Port', String(c.ports.db), String(c.ports.db)),
@@ -794,13 +813,17 @@ function renderDb(root) {
         el('p', { style: 'margin:16px 0 0;color:var(--muted);font-size:12.5px' }, 'Sadece bu bilgisayardan erişilebilir. Kendi ayarlarınız için: data\\mariadb\\<sürüm>\\my.custom.ini')))));
 }
 
+const KIND_NAMES = { php: 'PHP', mariadb: 'MariaDB', apache: 'Apache', xdebug: 'Xdebug', phpmyadmin: 'phpMyAdmin', mailpit: 'Mailpit' };
+
 function renderUpdates(root) {
   const u = S.updates || {}, items = u.items || [];
-  const NAMES = { php: 'PHP', mariadb: 'MariaDB', apache: 'Apache', xdebug: 'Xdebug' };
+  const NAMES = KIND_NAMES;
   const rb = [];
   for (const p of S.php) if (p.previous) rb.push(['php', p.branch, p.version, p.previous]);
   for (const d of S.mariadb.installed) if (d.previous) rb.push(['mariadb', d.branch, d.version, d.previous]);
   if (S.apache.previous) rb.push(['apache', '', S.apache.version, S.apache.previous]);
+  if (S.phpmyadmin && S.phpmyadmin.previous) rb.push(['phpmyadmin', '', S.phpmyadmin.version, S.phpmyadmin.previous]);
+  if (S.mailpit && S.mailpit.previous) rb.push(['mailpit', '', S.mailpit.version, S.mailpit.previous]);
 
   setKids(root, phpEolBanner(),
     el('div', { class: 'card' },
@@ -825,6 +848,25 @@ function renderUpdates(root) {
         : el('div', { class: 'card-b', style: 'color:var(--muted)' }, 'Geri dönülebilecek eski sürüm yok. Bir güncelleme yaptığınızda önceki sürüm burada görünür.')));
 }
 
+// E-posta (Mailpit): projeler icin SMTP ayarlari; kurulu degilse kurma dugmesi
+function mailCard() {
+  const m = S.mailpit;
+  const head = (right) => el('div', { class: 'card-h' }, el('h2', {}, 'E-posta (Mailpit)'),
+    el('p', {}, 'Projelerin gönderdiği e-postalar gerçek alıcılara gitmez, burada toplanır.'), el('div', { class: 'right' }, right));
+  if (!m) return el('div', { class: 'card' }, head(btn('Mailpit kur', { cls: 'primary', onclick: () => run('mail-install', {}, { ok: 'Mailpit kuruldu', msg: 'Mailpit kuruluyor…' }) }, 'down')));
+  const port = String(m.smtpPort);
+  const env = 'MAIL_MAILER=smtp\nMAIL_HOST=127.0.0.1\nMAIL_PORT=' + port + '\nMAIL_USERNAME=null\nMAIL_PASSWORD=null\nMAIL_ENCRYPTION=null';
+  const kv = (k, v) => [el('dt', {}, k), el('dd', {}, v), btn('', { cls: 'ghost icon sm', title: 'Kopyala', onclick: () => copy(v) }, 'copy')];
+  return el('div', { class: 'card' },
+    head(m.active ? el('a', { class: 'btn sm primary', href: m.url, target: '_blank', rel: 'noopener', title: m.url }, icon('mail'), 'Gelen e-postalar') : null),
+    el('div', { class: 'card-b' },
+      el('dl', { class: 'kv', style: 'margin:0' }, kv('SMTP sunucu', '127.0.0.1'), kv('Port', port)),
+      el('p', { style: 'margin:14px 0 6px;color:var(--muted);font-size:12.5px' }, 'PHP mail() ve WordPress ayar gerektirmez. Laravel için .env:'),
+      el('div', { style: 'display:flex;gap:8px;align-items:flex-start' },
+        el('pre', { class: 'mono', style: 'margin:0;flex:1;font-size:12.5px;background:var(--bg);padding:10px 12px;border-radius:8px;border:1px solid var(--line)' }, env),
+        btn('', { cls: 'ghost icon sm', title: 'Kopyala', onclick: () => copy(env) }, 'copy'))));
+}
+
 function renderTools(root) {
   const svcRow = (k, label) => el('div', { class: 'svc-row' },
     el('span', { class: 'dot ' + (isOn(k) ? 'on' : 'off') }), el('span', { class: 'name' }, label),
@@ -834,12 +876,14 @@ function renderTools(root) {
       btn('Durdur', { cls: 'sm', disabled: !isOn(k), onclick: () => run('service', { cmd: 'stop', target: k }, { ok: label + ' durduruldu' }) }, 'stop'),
       btn('Yeniden başlat', { cls: 'sm', onclick: () => run('service', { cmd: 'restart', target: k }, { ok: label + ' yeniden başlatıldı' }) }, 'refresh')));
   const logs = [['apache', 'Apache hata logu'], ['mariadb', 'MariaDB logu'], ...S.php.map(p => ['php-' + p.branch, 'PHP ' + p.branch + ' logu'])];
+  if (S.mailpit) logs.push(['mailpit', 'Mailpit logu']);
 
   setKids(root,
     el('div', { class: 'grid two' },
-      el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Servisler')), svcRow('apache', 'Apache'), svcRow('mariadb', 'MariaDB')),
+      el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Servisler')), svcRow('apache', 'Apache'), svcRow('mariadb', 'MariaDB'), S.mailpit ? svcRow('mailpit', 'Mailpit') : null),
       el('div', { class: 'card' }, el('div', { class: 'card-h' }, el('h2', {}, 'Loglar')),
         el('div', { class: 'card-b log-grid' }, logs.map(([w, l]) => btn(l, { cls: 'sm', onclick: () => showLog(w, l) }, 'file'))))),
+    mailCard(),
     el('div', { class: 'card' },
       el('div', { class: 'card-h' }, el('h2', {}, 'Sorun tespiti'), el('p', {}, 'Portlar, Apache yapılandırması, PHP sürümleri ve siteler kontrol edilir.'),
         el('div', { class: 'right' }, btn('Çalıştır', { cls: 'primary', onclick: async () => {

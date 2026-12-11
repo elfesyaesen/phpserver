@@ -20,7 +20,7 @@ const ROOT = __DIR__ . '/..';
 const RE_BRANCH = '/^\d+\.\d+$/D';
 const RE_BRANCH_OR_DEFAULT = '/^(\d+\.\d+|default)$/D';
 const RE_NAME = '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/D';
-const RE_TARGET = '/^(apache|mariadb|all)$/D';
+const RE_TARGET = '/^(apache|mariadb|mailpit|all)$/D';
 const COOKIE = 'phpserver_session';
 const SESSION_TTL = 30 * 86400;
 const LOGIN_TTL = 120;
@@ -308,6 +308,12 @@ function api(string $action, array $in): array
         case 'doctor':
             return ps(['doctor']);
 
+        case 'pma-install':
+            return ps(['pma', 'install']);
+
+        case 'mail-install':
+            return ps(['mail', 'install']);
+
         case 'update-check':
             return ps(['update', 'check']);
 
@@ -315,7 +321,7 @@ function api(string $action, array $in): array
             return ps(['update']);
 
         case 'rollback':
-            $args = ['update', 'rollback', need($in, 'kind', '/^(php|mariadb|apache)$/', 'bilesen')];
+            $args = ['update', 'rollback', need($in, 'kind', '/^(php|mariadb|apache|phpmyadmin|mailpit)$/D', 'bilesen')];
             if (($in['branch'] ?? '') !== '') {
                 $args[] = need($in, 'branch', RE_BRANCH, 'surum');
             }
@@ -347,7 +353,7 @@ function api(string $action, array $in): array
             return $r;
 
         case 'log':
-            $which = need($in, 'which', '/^(apache|mariadb|php-\d+\.\d+|site-[a-z0-9-]+)$/D', 'log');
+            $which = need($in, 'which', '/^(apache|mariadb|mailpit|php-\d+\.\d+|site-[a-z0-9-]+)$/D', 'log');
             return ['ok' => true, 'content' => tail(log_path($which), 300)];
 
         default:
@@ -371,6 +377,9 @@ function log_path(string $which): string
     $stack = json_decode((string) file_get_contents(ROOT . '/config/stack.json'), true) ?: [];
     if ($which === 'apache') {
         return ROOT . '/logs/apache/error.log';
+    }
+    if ($which === 'mailpit') {
+        return ROOT . '/logs/mailpit/mailpit.log';
     }
     if ($which === 'mariadb') {
         return ROOT . '/logs/mariadb/mariadb-' . ($stack['mariadbActive'] ?? '') . '.err';

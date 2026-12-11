@@ -3,7 +3,7 @@
 .SYNOPSIS
   Ekibe dagitilacak phpserver paketini uretir: zip ya da (-Installer) tek dosya Setup.exe.
 .DESCRIPTION
-  -Offline: manifest'teki tum indirmeleri (Apache, PHP, MariaDB, mkcert, CA) pakete koyar.
+  -Offline: manifest'teki tum indirmeleri (Apache, PHP, MariaDB, phpMyAdmin, Mailpit, mkcert, CA) pakete koyar.
             Kurulum internetsiz ve hizli olur; ekipte herkes birebir ayni dosyalari kullanir.
   Paket dosyalari: bin, core, panel, templates, manifest, tools, www, install.ps1, uninstall.ps1, README.md
 .EXAMPLE
@@ -50,6 +50,8 @@ if ($Offline) {
     $items += [pscustomobject]@{ urls = @($manifest.apache.fcgid.url); sha = $manifest.apache.fcgid.sha256 }
     foreach ($p in $manifest.php) { $items += [pscustomobject]@{ urls = @($p.url, $p.url2); sha = $p.sha256 } }
     foreach ($m in $manifest.mariadb) { $items += [pscustomobject]@{ urls = @($m.url, $m.url2); sha = $m.sha256 } }
+    $items += [pscustomobject]@{ urls = @($manifest.phpmyadmin.url); sha = $manifest.phpmyadmin.sha256 }
+    $items += [pscustomobject]@{ urls = @($manifest.mailpit.url); sha = $manifest.mailpit.sha256 }
     $items += [pscustomobject]@{ urls = @($manifest.cacert.url); sha = $manifest.cacert.sha256 }
     $items += [pscustomobject]@{ urls = @($manifest.mkcert.url); sha = $manifest.mkcert.sha256; dest = 'tools\mkcert.exe'; name = 'mkcert.exe' }
     # Paketleyicinin kendi onbellegi (cache\). Bossa kurulu bir phpserver'in downloads\ klasorunden doldurulur.

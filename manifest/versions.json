@@ -56,6 +56,16 @@
                     }
                 ],
     "mariadbDefault":  "11.8",
+    "phpmyadmin":  {
+                       "version":  "5.2.3",
+                       "url":  "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip",
+                       "sha256":  "2d2e13c735366d318425c78e4ee2cc8fc648d77faba3ddea2cd516e43885733f"
+                   },
+    "mailpit":  {
+                    "version":  "1.35.0",
+                    "url":  "https://github.com/axllent/mailpit/releases/download/v1.35.0/mailpit-windows-amd64.zip",
+                    "sha256":  "ab7e1b51b8ba38d82ba8862ed8ca16bb2733b5490e311d741bbaf4156a3ef33b"
+                },
     "mkcert":  {
                    "version":  "v1.4.4",
                    "url":  "https://github.com/FiloSottile/mkcert/releases/download/v1.4.4/mkcert-v1.4.4-windows-amd64.exe",

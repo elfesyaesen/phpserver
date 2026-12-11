@@ -7,6 +7,8 @@
   - PHP     : windows.php.net releases.json (NTS x64, SHA256 kaynaktan)
   - MariaDB : downloads.mariadb.org REST API (son 3 LTS seri, SHA256 kaynaktan)
   - Apache  : apachelounge.com + mod_fcgid (SHA256 indirilip hesaplanir)
+  - phpMyAdmin : phpmyadmin.net version.json (SHA256 kaynaktan)
+  - Mailpit : GitHub son surum (SHA256 GitHub'dan)
   - mkcert  : GitHub son surum (SHA256 indirilip hesaplanir)
   - cacert  : curl.se Mozilla CA paketi (SHA256 kaynaktan)
 .EXAMPLE
@@ -39,6 +41,14 @@ Write-Step 'Apache (Apache Lounge)'
 $apache = Get-LatestApache -ComputeSha
 Write-Info "httpd $($apache.version) $($apache.vs), mod_fcgid $($apache.fcgid.version)"
 
+Write-Step 'phpMyAdmin'
+$pma = Get-LatestPhpMyAdmin
+Write-Info $pma.version
+
+Write-Step 'Mailpit'
+$mailpit = Get-LatestMailpit
+Write-Info $mailpit.version
+
 Write-Step 'mkcert'
 $gh = Get-WebText 'https://api.github.com/repos/FiloSottile/mkcert/releases/latest' | ConvertFrom-Json
 $asset = $gh.assets | Where-Object { $_.name -match 'windows-amd64\.exe$' } | Select-Object -First 1
@@ -56,6 +66,8 @@ $manifest = [ordered]@{
     phpDefault     = $PhpDefault
     mariadb        = $mariadb
     mariadbDefault = $MariaDbDefault
+    phpmyadmin     = $pma
+    mailpit        = $mailpit
     mkcert         = $mkcert
     cacert         = [ordered]@{ url = 'https://curl.se/ca/cacert.pem'; sha256 = $caSha }
     vcredist       = [ordered]@{ url = 'https://aka.ms/vc14/vc_redist.x64.exe'; minVersion = '14.50' }

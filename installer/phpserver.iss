@@ -62,7 +62,7 @@ Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [Messages]
 WelcomeLabel1=phpserver Kurulumuna Hoş Geldiniz
-WelcomeLabel2=Bu sihirbaz bilgisayarınıza PHP geliştirme ortamını kuracak:%n%n    •  Apache web sunucusu%n    •  PHP 8.6, 8.5 ve 8.4%n    •  MariaDB veritabanı%n    •  Yönetim paneli%n%nBaşlamadan önce XAMPP, WAMP veya Laragon açıksa kapatın.%n%nDevam etmek için İleri düğmesine tıklayın.
+WelcomeLabel2=Bu sihirbaz bilgisayarınıza PHP geliştirme ortamını kuracak:%n%n    •  Apache web sunucusu%n    •  PHP 8.6, 8.5 ve 8.4%n    •  MariaDB veritabanı%n    •  phpMyAdmin%n    •  Mailpit (e-posta test aracı)%n    •  Yönetim paneli%n%nBaşlamadan önce XAMPP, WAMP veya Laragon açıksa kapatın.%n%nDevam etmek için İleri düğmesine tıklayın.
 FinishedHeadingLabel=phpserver kuruldu
 FinishedLabel=Kurulum tamamlandı.%n%nMasaüstündeki "phpserver Panel" kısayolundan paneli açıp ilk sitenizi oluşturabilirsiniz. Siteleriniz https://siteadi.local adresinde açılır.
 
@@ -95,7 +95,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 
 [Code]
 const
-  TotalSteps = 12;   { install.ps1 icindeki "==>" adim sayisi }
+  TotalSteps = 14;   { install.ps1 icindeki "==>" adim sayisi }
 
 var
   ProgressPage: TOutputProgressWizardPage;
@@ -181,10 +181,12 @@ begin
   else if S = 'Apache' then Result := 'Apache web sunucusu kuruluyor...'
   else if S = 'PHP' then Result := 'PHP 8.6, 8.5 ve 8.4 kuruluyor...'
   else if S = 'MariaDB' then Result := 'MariaDB veritabanı kuruluyor (en uzun adım)...'
+  else if S = 'phpMyAdmin' then Result := 'phpMyAdmin kuruluyor...'
+  else if S = 'Mailpit' then Result := 'E-posta test aracı (Mailpit) kuruluyor...'
   else if Pos('Apache yapilandirmasi', S) = 1 then Result := 'Web sunucusu ayarlanıyor...'
   else if Pos('Windows servisleri', S) = 1 then Result := 'Windows servisleri kaydediliyor...'
   else if S = 'PATH' then Result := 'Komut satırı ayarlanıyor...'
-  else if Pos('Baslatiliyor', S) = 1 then Result := 'Apache ve MariaDB başlatılıyor...'
+  else if Pos('Baslatiliyor', S) = 1 then Result := 'Apache, MariaDB ve Mailpit başlatılıyor...'
   else if S = 'Panel' then Result := 'Yönetim paneli hazırlanıyor...'
   else Result := S;
 end;

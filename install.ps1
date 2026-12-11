@@ -141,6 +141,12 @@ Set-CliPhp $cfg.phpDefault
 Say 'MariaDB'
 foreach ($e in $manifest.mariadb) { Install-MariaDb $e }
 
+Say 'phpMyAdmin'
+Install-PhpMyAdmin $manifest.phpmyadmin
+
+Say 'Mailpit'
+Install-Mailpit $manifest.mailpit
+
 # 5) Apache yapilandirmasi
 Say 'Apache yapilandirmasi'
 Build-ApacheConfig
@@ -148,11 +154,8 @@ Test-ApacheConfig | Out-Null
 if (Test-LanEnabled $cfg) { Update-LanFirewall }
 Write-Ok 'httpd -t basarili'
 
-# Yeniden kurulumda (ya da kaldirip tekrar kurunca) mevcut sitelerin hosts kayitlarini geri ekle
-$existing = @(Get-Sites)
-if ($existing.Count) {
-    try { Sync-Hosts } catch { Write-Warn "hosts guncellenemedi; paneldeki 'Yonetici izni ver' dugmesiyle tamamlayabilirsiniz. ($($_.Exception.Message))" }
-}
+# phpMyAdmin ve (yeniden kurulumda) mevcut sitelerin hosts kayitlari
+try { Sync-Hosts } catch { Write-Warn "hosts guncellenemedi; paneldeki 'Yonetici izni ver' dugmesiyle tamamlayabilirsiniz. ($($_.Exception.Message))" }
 
 # 6) Servisler
 if ($cfg.mode -eq 'service') {
@@ -186,6 +189,11 @@ if (-not $NoStart) {
         if ((Get-ComponentState $comp) -eq 'calisiyor') { Stop-Component $comp }
         Start-Component $comp
     }
+    # Mailpit istege bagli: portu doluysa (baska bir mail araci) kurulum durmaz, uyarilir
+    try {
+        if ((Get-ComponentState 'mailpit') -eq 'calisiyor') { Stop-Component 'mailpit' }
+        Start-Component 'mailpit'
+    } catch { Write-Warn "Mailpit baslatilamadi: $($_.Exception.Message) Sorunu giderince: phpserver start mailpit" }
 }
 
 Say 'Panel'
@@ -199,5 +207,7 @@ Write-Host "  Panel       : http://127.0.0.1:$($c.ports.panel)/   (Baslat menusu
 Write-Host "  Karsilama   : https://localhost$(Get-HttpsSuffix $c)/"
 Write-Host "  Varsayilan PHP : $($c.phpDefault)   (kurulu: $((Get-PhpBranches) -join ', '))"
 Write-Host "  MariaDB     : $($c.mariadbActive) -> 127.0.0.1:$($c.ports.db), kullanici root, sifre bos"
+Write-Host "  phpMyAdmin  : $(Get-PmaUrl $c)"
+Write-Host "  E-posta     : $(Get-MailUrl $c)   (Mailpit, SMTP 127.0.0.1:$(Get-SmtpPort $c))"
 Write-Host "  Yeni site   : phpserver site add projem   ->  https://projem.$($c.tld)$(Get-HttpsSuffix $c)/"
 Write-Host "  Yardim      : phpserver help"

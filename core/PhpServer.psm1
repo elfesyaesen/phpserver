@@ -407,6 +407,44 @@ function Build-ApacheConfig {
     $v.PHP = $c.phpDefault
     Write-TextFile (Join-Path $sitesDir '000-localhost.conf') (Expand-Template (Get-Template 'vhost-localhost.conf.tpl') $v)
 
+    if (Test-PmaInstalled) {
+        $pd = Get-PmaDomain $c
+        if (-not (Test-PmaActive)) {
+            Write-Warn "'phpmyadmin' adli bir site oldugu icin phpMyAdmin $pd adresinde acilamiyor. Siteyi yeniden adlandirin."
+        } else {
+            if (-not (Test-Path (Join-Root 'ssl' "$pd.pem"))) {
+                try { New-PmaCert } catch { Write-Warn "phpMyAdmin sertifikasi uretilemedi: $($_.Exception.Message)" }
+            }
+            if (Test-Path (Join-Root 'ssl' "$pd.pem")) {
+                $v = $common.Clone()
+                $v.DOMAIN = $pd
+                $v.PMADIR = ConvertTo-FwdPath (Get-PmaLink)
+                $v.PHP = $c.phpDefault
+                $v.PHP_CGI = Get-PhpCgiPath (Resolve-SitePhp $null $c)
+                $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
+                Write-TextFile (Join-Path $sitesDir '001-phpmyadmin.conf') (Expand-Template (Get-Template 'vhost-phpmyadmin.conf.tpl') $v)
+            }
+        }
+    }
+
+    if (Test-MailpitInstalled) {
+        $md = Get-MailDomain $c
+        if (-not (Test-MailActive)) {
+            Write-Warn "'mail' adli bir site oldugu icin Mailpit $md adresinde acilamiyor. Siteyi yeniden adlandirin."
+        } else {
+            if (-not (Test-Path (Join-Root 'ssl' "$md.pem"))) {
+                try { New-MailCert } catch { Write-Warn "Mailpit sertifikasi uretilemedi: $($_.Exception.Message)" }
+            }
+            if (Test-Path (Join-Root 'ssl' "$md.pem")) {
+                $v = $common.Clone()
+                $v.DOMAIN = $md
+                $v.UI_PORT = Get-MailUiPort $c
+                $v.HTTPS_SUFFIX = Get-HttpsSuffix $c
+                Write-TextFile (Join-Path $sitesDir '002-mail.conf') (Expand-Template (Get-Template 'vhost-mailpit.conf.tpl') $v)
+            }
+        }
+    }
+
 
     foreach ($s in Get-Sites) {
         $branch = Resolve-SitePhp $s $c
@@ -498,6 +536,7 @@ function New-PhpIni([string]$Branch) {
     }
     $over = Expand-Template (Get-Template 'php.ini.tpl') $vars
     Write-TextFile (Join-Path $phpDir 'php.ini') ($base.TrimEnd() + "`r`n`r`n" + $over)
+    if (Test-MailpitInstalled) { Write-MailIniBlock $Branch }
 }
 
 # Yeni bir PHP dalini (ornek 8.7) mevcutlarin yanina kurar. Siteler etkilenmez; istenen siteye atanir.
@@ -697,6 +736,10 @@ function Get-ComponentProcess([string]$Component) {
 }
 
 function Get-ComponentState([string]$Component) {
+    if ($Component -eq 'mailpit') {
+        if (-not (Test-MailpitInstalled)) { return 'kurulu degil' }
+        if (Get-MailpitProcess) { return 'calisiyor' } else { return 'durdu' }
+    }
     $c = Get-StackConfig
     if ($c.mode -eq 'service') {
         $name = if ($Component -eq 'apache') { $script:ApacheSvc } else { $script:DbSvc }
@@ -718,6 +761,7 @@ function Wait-Port([int]$Port, [int]$Seconds = 20) {
 }
 
 function Start-Component([string]$Component) {
+    if ($Component -eq 'mailpit') { Start-Mailpit; return }
     $c = Get-StackConfig
     if ((Get-ComponentState $Component) -eq 'calisiyor') { Write-Info "$Component zaten calisiyor"; return }
     if ($Component -eq 'apache') {
@@ -748,6 +792,7 @@ function Start-Component([string]$Component) {
 }
 
 function Stop-Component([string]$Component) {
+    if ($Component -eq 'mailpit') { Stop-Mailpit; return }
     $c = Get-StackConfig
     if ($c.mode -eq 'service') {
         $name = if ($Component -eq 'apache') { $script:ApacheSvc } else { $script:DbSvc }
@@ -837,6 +882,8 @@ function Get-StackState {
                     xdebugVersion = [string](Get-XdebugVersion $_)
                 } })
         # Not: [string] sart; PS 5.1 bos sonucu JSON'da null yerine [] yazar
+        phpmyadmin = (Get-PmaState $c)
+        mailpit = (Get-MailState $c)
         sites   = @(Get-SitesWithHosts)
         hostsPending = [bool](Test-HostsPending)
         lan     = (Get-LanState $c)
@@ -1308,13 +1355,17 @@ function Get-LatestXdebug([string]$Branch) {
 function Get-VersionDirs([string]$Kind, [string]$Branch) {
     $dir = Join-Root $Kind
     if (-not (Test-Path $dir)) { return @() }
-    $pattern = if ($Kind -eq 'apache') { '^\d+\.\d+\.\d+-\d+$' } else { '^' + [regex]::Escape($Branch) + '\.\d+$' }
+    $pattern = switch ($Kind) {
+        'apache' { '^\d+\.\d+\.\d+-\d+$' }
+        { $_ -in 'phpmyadmin', 'mailpit' } { '^\d+\.\d+\.\d+$' }
+        default { '^' + [regex]::Escape($Branch) + '\.\d+$' }
+    }
     @(Get-ChildItem -LiteralPath $dir -Directory -Force | Where-Object { $_.LinkType -ne 'Junction' -and $_.Name -match $pattern } |
         Sort-Object { ConvertTo-VersionKey $_.Name } -Descending | ForEach-Object { $_.Name })
 }
 
 function Get-LinkPath([string]$Kind, [string]$Branch) {
-    if ($Kind -eq 'apache') { Join-Root 'apache' 'current' } else { Join-Root $Kind $Branch }
+    if (@('apache', 'phpmyadmin', 'mailpit') -contains $Kind) { Join-Root $Kind 'current' } else { Join-Root $Kind $Branch }
 }
 
 function Get-CurrentVersion([string]$Kind, [string]$Branch) {
@@ -1360,6 +1411,25 @@ function Get-UpdateInfo {
         if ($x -and (ConvertTo-VersionKey $x.version) -gt (ConvertTo-VersionKey $cur)) {
             $items += [pscustomobject]@{ kind = 'xdebug'; branch = $b; current = $cur; latest = $x.version; entry = $x }
         }
+    }
+    # phpMyAdmin en sonda: sitesine ulasilamazsa diger guncellemeler yine listelenir
+    $cur = Get-CurrentVersion 'phpmyadmin' ''
+    if ($cur) {
+        try {
+            $p = Get-LatestPhpMyAdmin ($cur.Split('.')[0])
+            if ((ConvertTo-VersionKey $p.version) -gt (ConvertTo-VersionKey $cur)) {
+                $items += [pscustomobject]@{ kind = 'phpmyadmin'; branch = ''; current = $cur; latest = $p.version; entry = $p }
+            }
+        } catch { Write-Warn "phpMyAdmin surum bilgisi okunamadi: $($_.Exception.Message)" }
+    }
+    $cur = Get-CurrentVersion 'mailpit' ''
+    if ($cur) {
+        try {
+            $m = Get-LatestMailpit ($cur.Split('.')[0])
+            if ($m -and (ConvertTo-VersionKey $m.version) -gt (ConvertTo-VersionKey $cur)) {
+                $items += [pscustomobject]@{ kind = 'mailpit'; branch = ''; current = $cur; latest = $m.version; entry = $m }
+            }
+        } catch { Write-Warn "Mailpit surum bilgisi okunamadi: $($_.Exception.Message)" }
     }
     # kurulu olmayan desteklenen dallar ve listeden cikmis (destegi bitmis) kurulu dallar
     $active = Get-PhpActiveBranches
@@ -1419,6 +1489,8 @@ function Install-Updates {
                 Install-MariaDb $it.entry
                 if ($was) { Start-Component 'mariadb'; Invoke-MariaDbUpgrade }
             }
+            'phpmyadmin' { Install-PhpMyAdmin $it.entry }
+            'mailpit' { Install-Mailpit $it.entry }
         }
         Remove-OldVersions $it.kind $it.branch
     }
@@ -1443,9 +1515,10 @@ function Remove-OldVersions([string]$Kind, [string]$Branch) {
 }
 
 function Undo-Update([string]$Kind, [string]$Branch) {
-    if (@('php', 'mariadb', 'apache') -notcontains $Kind) { throw "Bilinmeyen bilesen: $Kind (php | mariadb | apache)" }
+    if (@('php', 'mariadb', 'apache', 'phpmyadmin', 'mailpit') -notcontains $Kind) { throw "Bilinmeyen bilesen: $Kind (php | mariadb | apache | phpmyadmin | mailpit)" }
     $c = Get-StackConfig
-    if ($Kind -ne 'apache' -and -not $Branch) { $Branch = if ($Kind -eq 'php') { $c.phpDefault } else { $c.mariadbActive } }
+    if (@('apache', 'phpmyadmin', 'mailpit') -contains $Kind) { $Branch = '' }
+    elseif (-not $Branch) { $Branch = if ($Kind -eq 'php') { $c.phpDefault } else { $c.mariadbActive } }
     $cur = Get-CurrentVersion $Kind $Branch
     $prev = Get-PreviousVersion $Kind $Branch
     if (-not $prev) { throw "$Kind $Branch icin geri donulecek eski surum yok (mevcut: $cur)" }
@@ -1470,6 +1543,17 @@ function Undo-Update([string]$Kind, [string]$Branch) {
             Set-Junction $link (Join-Root 'mariadb' $prev)
             if ($was) { Start-Component 'mariadb' }
         }
+        'phpmyadmin' {
+            # ayar dosyasi surumden bagimsiz; eski surumun yol ayari kurulurken yapilmisti
+            Set-PmaVendorConfig (Join-Root 'phpmyadmin' $prev)
+            Set-Junction $link (Join-Root 'phpmyadmin' $prev)
+        }
+        'mailpit' {
+            $was = [bool](Get-MailpitProcess)
+            if ($was) { Stop-Mailpit }
+            Set-Junction $link (Join-Root 'mailpit' $prev)
+            if ($was) { Start-Mailpit }
+        }
     }
     Write-Ok "$Kind $Branch : $cur -> $prev (geri alindi)"
 }
@@ -1482,6 +1566,286 @@ function Invoke-MariaDbUpgrade {
     if ($c.dbRootPassword) { $a += "--password=$($c.dbRootPassword)" }
     $r = Invoke-Native $exe $a
     if ($r.Code -ne 0) { Write-Warn "mariadb-upgrade uyari verdi: $($r.Output)" } else { Write-Ok 'Sistem tablolari guncellendi (mariadb-upgrade)' }
+}
+
+# ---------------------------------------------------------------- phpMyAdmin
+# phpmyadmin\<surum>\ klasorleri + phpmyadmin\current junction'i (apache ile ayni duzen: update/rollback calisir).
+# Ayar dosyasi surum klasorunun DISINDADIR (config\phpmyadmin.inc.php): guncellemede/geri almada korunur ve
+# veritabani sifresi icerdigi icin sadece yoneticiler/SYSTEM okuyabilir (Protect-InstallAcl).
+# Adres https://phpmyadmin.<tld>; sanal sunucu "Require local" ile sadece bu bilgisayara acilir.
+
+function Get-PmaLink { Join-Root 'phpmyadmin' 'current' }
+function Test-PmaInstalled { Test-Path (Join-Path (Get-PmaLink) 'index.php') }
+function Get-PmaDomain($Config) { "phpmyadmin.$($Config.tld)" }
+function Get-PmaUrl($Config) { "https://$(Get-PmaDomain $Config)$(Get-HttpsSuffix $Config)/" }
+function Get-PmaConfigPath { Join-Root 'config' 'phpmyadmin.inc.php' }
+
+# Ayni adli bir site varsa (eski kurulumlardan) phpMyAdmin o adresi kullanmaz
+function Test-PmaActive {
+    (Test-PmaInstalled) -and -not (Test-Path (Join-Root 'config' 'sites' 'phpmyadmin.json'))
+}
+
+# PHP tek tirnakli metin: \ ve ' kacirilir
+function ConvertTo-PhpString([string]$s) { "'" + (($s -replace '\\', '\\') -replace "'", "\'") + "'" }
+
+# Ayar dosyasi yolunu phpMyAdmin'e bildirir (libraries\vendor_config.php: paketleyiciler icin ayrilmis dosya)
+function Set-PmaVendorConfig([string]$Dir) {
+    $f = Join-Path $Dir 'libraries\vendor_config.php'
+    if (-not (Test-Path -LiteralPath $f)) { throw "phpMyAdmin dosyasi bulunamadi: $f" }
+    $text = [IO.File]::ReadAllText($f)
+    $want = "'configFile' => " + (ConvertTo-PhpString (ConvertTo-FwdPath (Get-PmaConfigPath))) + ','
+    if ($text.Contains($want)) { return }
+    $new = [regex]::Replace($text, "'configFile'\s*=>[^\r\n]*,", $want.Replace('$', '$$'))
+    if ($new -eq $text) { throw "phpMyAdmin ayar dosyasi yolu ayarlanamadi (beklenmeyen surum yapisi): $f" }
+    Write-TextFile $f $new
+}
+
+# config\phpmyadmin.inc.php: veritabani portu/sifresi degisince de cagrilir
+function Write-PmaConfig {
+    $c = Get-StackConfig
+    $tmp = Join-Root 'tmp' 'phpmyadmin'
+    New-Dir $tmp
+    $bytes = New-Object byte[] 16
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $vars = @{
+        SECRET   = (ConvertTo-PhpString (($bytes | ForEach-Object { $_.ToString('x2') }) -join ''))   # 32 karakter
+        PORT     = (ConvertTo-PhpString ([string]$c.ports.db))
+        PASSWORD = (ConvertTo-PhpString ([string]$c.dbRootPassword))
+        TEMPDIR  = (ConvertTo-PhpString (ConvertTo-FwdPath $tmp))
+    }
+    Write-TextFile (Get-PmaConfigPath) (Expand-Template (Get-Template 'phpmyadmin.config.inc.php.tpl') $vars)
+}
+
+function New-PmaCert {
+    $d = Get-PmaDomain (Get-StackConfig)
+    New-Cert $d @($d)
+}
+
+# Dosyalar + ayar + sertifika. Apache yapilandirmasi ve hosts kaydi cagirana kalir (Install-PhpMyAdminFull).
+function Install-PhpMyAdmin($Entry) {
+    if (-not $Entry) { throw 'manifest dosyasinda phpmyadmin bilgisi yok' }
+    if (-not (Test-NewerInstalled 'phpmyadmin' '' $Entry.version)) {
+        $dir = Join-Root 'phpmyadmin' $Entry.version
+        if (-not (Test-Path (Join-Path $dir 'index.php'))) {
+            $zip = Join-Root 'downloads' (Split-Path $Entry.url -Leaf)
+            Invoke-Download @($Entry.url) $zip $Entry.sha256
+            Expand-ZipTo $zip $dir '*'
+        }
+        # once yol ayari: yapisi beklenmeyen bir surume gecilmez, eskisi calismaya devam eder
+        Set-PmaVendorConfig $dir
+        Set-Junction (Get-PmaLink) $dir
+        Write-Ok "phpMyAdmin $($Entry.version)"
+    }
+    # yeniden kurulumda da: port/sifre degismis olabilir, sertifika silinmis olabilir
+    Write-PmaConfig
+    $c = Get-StackConfig
+    if (-not (Test-Path (Join-Root 'ssl' "$(Get-PmaDomain $c).pem"))) { New-PmaCert }
+}
+
+# Komut satiri/panel: kurar, Apache'yi yeniler, hosts kaydini ekler
+function Install-PhpMyAdminFull {
+    Assert-Admin
+    Install-PhpMyAdmin (Get-Manifest).phpmyadmin
+    Update-Apache
+    $c = Get-StackConfig
+    try { Set-HostsEntry (Get-PmaDomain $c) } catch { Write-HostsPending }
+    Write-Ok "phpMyAdmin: $(Get-PmaUrl $c)"
+}
+
+# Kurulabilecek en yeni phpMyAdmin. $Major verilirse sadece o ana surum (ornek '5'): guncelleme ana surum atlamaz.
+function Get-LatestPhpMyAdmin([string]$Major) {
+    $j = Get-WebText 'https://www.phpmyadmin.net/home_page/version.json' | ConvertFrom-Json
+    $list = @(@($j.releases) | ForEach-Object { [string]$_.version } | Where-Object { $_ -match '^\d+\.\d+\.\d+$' })
+    if ($Major) { $list = @($list | Where-Object { $_.Split('.')[0] -eq $Major }) }
+    $v = $list | Sort-Object { ConvertTo-VersionKey $_ } -Descending | Select-Object -First 1
+    if (-not $v) { throw 'phpMyAdmin surum bilgisi okunamadi' }
+    $url = "https://files.phpmyadmin.net/phpMyAdmin/$v/phpMyAdmin-$v-all-languages.zip"
+    $sha = ((Get-WebText "$url.sha256").Trim() -split '\s+')[0].ToLower()
+    if ($sha -notmatch '^[0-9a-f]{64}$') { throw "phpMyAdmin $v SHA256 okunamadi" }
+    [pscustomobject][ordered]@{ version = $v; url = $url; sha256 = $sha }
+}
+
+function Get-PmaState($Config) {
+    if (-not (Test-PmaInstalled)) { return $null }
+    [pscustomobject]@{
+        version  = [string](Get-CurrentVersion 'phpmyadmin' '')
+        previous = [string](Get-PreviousVersion 'phpmyadmin' '')
+        url      = (Get-PmaUrl $Config)
+        active   = [bool](Test-PmaActive)
+    }
+}
+
+# ---------------------------------------------------------------- Mailpit (e-posta yakalayici)
+# Projelerin gonderdigi e-postalar gercek alicilara gitmez, Mailpit'te toplanir: https://mail.<tld>
+# mailpit\<surum>\mailpit.exe + mailpit\current junction'i. Windows servisi olamadigi icin panel gibi
+# Gorev Zamanlayici ile SYSTEM olarak acilista baslar. SMTP ve arayuz sadece 127.0.0.1'i dinler; arayuze
+# Apache uzerinden (Require local) ulasilir. Mesajlar data\mailpit\mailpit.db dosyasinda saklanir.
+# PHP mail() her dalin php.ini'sindeki isaretli blokla Mailpit'e yonlenir (Write-MailIniBlock).
+
+$script:MailTask = 'phpserver-mailpit'
+$script:MailBegin = '; >>> phpserver mailpit'
+$script:MailEnd = '; <<< phpserver mailpit'
+
+function Get-MailLink { Join-Root 'mailpit' 'current' }
+function Get-MailpitExe { Join-Root 'mailpit' 'current' 'mailpit.exe' }
+function Test-MailpitInstalled { Test-Path (Get-MailpitExe) }
+function Get-MailDomain($Config) { "mail.$($Config.tld)" }
+function Get-MailUrl($Config) { "https://$(Get-MailDomain $Config)$(Get-HttpsSuffix $Config)/" }
+function Get-SmtpPort($Config) { if ($Config.ports.PSObject.Properties.Name -contains 'smtp') { [int]$Config.ports.smtp } else { 1025 } }
+function Get-MailUiPort($Config) { if ($Config.ports.PSObject.Properties.Name -contains 'mailui') { [int]$Config.ports.mailui } else { 8025 } }
+
+# Ayni adli bir site varsa (eski kurulumlardan) Mailpit o adresi kullanmaz
+function Test-MailActive {
+    (Test-MailpitInstalled) -and -not (Test-Path (Join-Root 'config' 'sites' 'mail.json'))
+}
+
+function Initialize-MailPorts {
+    $c = Get-StackConfig
+    $changed = $false
+    if (-not ($c.ports.PSObject.Properties.Name -contains 'smtp')) { $c.ports | Add-Member -NotePropertyName smtp -NotePropertyValue 1025 -Force; $changed = $true }
+    if (-not ($c.ports.PSObject.Properties.Name -contains 'mailui')) { $c.ports | Add-Member -NotePropertyName mailui -NotePropertyValue 8025 -Force; $changed = $true }
+    if ($changed) { Save-StackConfig $c }
+}
+
+function Get-MailpitProcess {
+    $dir = Join-Root 'mailpit'
+    @(Get-CimInstance Win32_Process -Filter "Name='mailpit.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) })
+}
+
+function Register-MailpitTask {
+    Assert-Admin
+    $c = Get-StackConfig
+    $data = Join-Root 'data' 'mailpit'
+    New-Dir $data
+    New-Dir (Join-Root 'logs' 'mailpit')
+    $a = @(
+        '--smtp', "127.0.0.1:$(Get-SmtpPort $c)",
+        '--listen', "127.0.0.1:$(Get-MailUiPort $c)",
+        '--database', "`"$(Join-Path $data 'mailpit.db')`"",
+        '--log-file', "`"$(Join-Root 'logs' 'mailpit' 'mailpit.log')`"",
+        '--quiet',
+        # uygulamalar kullanici adi/sifre gonderse de kabul edilir (Laravel, WordPress SMTP eklentileri)
+        '--smtp-auth-accept-any', '--smtp-auth-allow-insecure',
+        # yeni surumler "phpserver update" ile kurulur
+        '--disable-version-check'
+    ) -join ' '
+    $action = New-ScheduledTaskAction -Execute (Get-MailpitExe) -Argument $a -WorkingDirectory $data
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskName $script:MailTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+}
+
+function Start-Mailpit {
+    if (-not (Test-MailpitInstalled)) { throw 'Mailpit kurulu degil. Kurmak icin: phpserver mail install' }
+    if (Get-MailpitProcess) { Write-Info 'mailpit zaten calisiyor'; return }
+    $c = Get-StackConfig
+    foreach ($p in (Get-SmtpPort $c), (Get-MailUiPort $c)) {
+        if (-not (Test-PortAvailable $p)) { $o = Get-PortOwner $p; throw "Port $p baska bir program tarafindan kullaniliyor: $($o.Name) (PID $($o.Pid)). Mailpit baslatilamadi." }
+    }
+    Start-ScheduledTask -TaskName $script:MailTask
+    if (-not (Wait-Port (Get-SmtpPort $c) 20)) { throw "mailpit baslatildi ama port $(Get-SmtpPort $c) acilmadi. Log: $(Join-Root 'logs' 'mailpit' 'mailpit.log')" }
+    Write-Ok 'mailpit calisiyor'
+}
+
+function Stop-Mailpit {
+    Stop-ScheduledTask -TaskName $script:MailTask -ErrorAction SilentlyContinue
+    foreach ($p in Get-MailpitProcess) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    for ($i = 0; $i -lt 20 -and (Get-MailpitProcess); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Ok 'mailpit durduruldu'
+}
+
+function Remove-IniBlock([string]$Text, [string]$Begin, [string]$End) {
+    $pattern = '(?s)(\r?\n)*' + [regex]::Escape($Begin) + '.*?' + [regex]::Escape($End) + '[^\n]*\n?'
+    [regex]::Replace($Text, $pattern, "`r`n")
+}
+
+# PHP mail() -> Mailpit (Windows'ta mail() dogrudan SMTP kullanir; sendmail gerekmez)
+function Write-MailIniBlock([string]$Branch) {
+    $ini = Join-Root 'php' $Branch 'php.ini'
+    if (-not (Test-Path $ini)) { return }
+    $c = Get-StackConfig
+    $block = @(
+        "$($script:MailBegin)  (PHP mail() e-postalari Mailpit'e gider: $(Get-MailUrl $c))",
+        '[mail function]',
+        'SMTP = 127.0.0.1',
+        "smtp_port = $(Get-SmtpPort $c)",
+        'sendmail_from = phpserver@localhost',
+        $script:MailEnd
+    ) -join "`r`n"
+    $text = (Remove-IniBlock ([IO.File]::ReadAllText($ini)) $script:MailBegin $script:MailEnd).TrimEnd()
+    Write-TextFile $ini ($text + "`r`n`r`n" + $block + "`r`n")
+}
+
+function New-MailCert {
+    $d = Get-MailDomain (Get-StackConfig)
+    New-Cert $d @($d)
+}
+
+# Dosyalar + gorev + php.ini + sertifika. Baslatma, Apache ve hosts cagirana kalir (Install-MailpitFull).
+# Calisirken guncellenirse yeni surumle yeniden baslatilir.
+function Install-Mailpit($Entry) {
+    if (-not $Entry) { throw 'manifest dosyasinda mailpit bilgisi yok' }
+    Initialize-MailPorts
+    $restart = $false
+    if (-not (Test-NewerInstalled 'mailpit' '' $Entry.version)) {
+        $dir = Join-Root 'mailpit' $Entry.version
+        if (-not (Test-Path (Join-Path $dir 'mailpit.exe'))) {
+            $zip = Join-Root 'downloads' (Split-Path $Entry.url -Leaf)
+            Invoke-Download @($Entry.url) $zip $Entry.sha256
+            Expand-ZipTo $zip $dir ''
+            if (-not (Test-Path (Join-Path $dir 'mailpit.exe'))) { throw "mailpit.exe arsivde bulunamadi: $zip" }
+        }
+        if ((Get-JunctionTarget (Get-MailLink)) -ne $dir) {
+            if (Get-MailpitProcess) { Stop-Mailpit; $restart = $true }
+            Set-Junction (Get-MailLink) $dir
+        }
+        Write-Ok "Mailpit $($Entry.version)"
+    }
+    # yeniden kurulumda da: portlar degismis, sertifika silinmis olabilir
+    Register-MailpitTask
+    foreach ($b in Get-PhpBranches) { Write-MailIniBlock $b }
+    $c = Get-StackConfig
+    if (-not (Test-Path (Join-Root 'ssl' "$(Get-MailDomain $c).pem"))) { New-MailCert }
+    if ($restart) { Start-Mailpit }
+}
+
+# Komut satiri/panel: kurar, baslatir, Apache'yi yeniler (php.ini degisti), hosts kaydini ekler
+function Install-MailpitFull {
+    Assert-Admin
+    Install-Mailpit (Get-Manifest).mailpit
+    Update-Apache
+    Start-Mailpit
+    $c = Get-StackConfig
+    try { Set-HostsEntry (Get-MailDomain $c) } catch { Write-HostsPending }
+    Write-Ok "Mailpit: $(Get-MailUrl $c)  (SMTP 127.0.0.1:$(Get-SmtpPort $c))"
+}
+
+# GitHub'daki son surum; $Major verilirse sadece o ana surum (guncelleme ana surum atlamaz)
+function Get-LatestMailpit([string]$Major) {
+    $rel = Get-WebText 'https://api.github.com/repos/axllent/mailpit/releases/latest' | ConvertFrom-Json
+    $v = ([string]$rel.tag_name).TrimStart('v')
+    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Mailpit surum bilgisi okunamadi: $($rel.tag_name)" }
+    if ($Major -and $v.Split('.')[0] -ne $Major) { return $null }
+    $asset = @($rel.assets) | Where-Object { $_.name -eq 'mailpit-windows-amd64.zip' } | Select-Object -First 1
+    if (-not $asset) { throw "Mailpit $v icin Windows paketi yok" }
+    $sha = ''
+    if ($asset.PSObject.Properties.Name -contains 'digest' -and [string]$asset.digest -match '^sha256:([0-9a-f]{64})$') { $sha = $Matches[1] }
+    else { $sha = Get-RemoteSha256 $asset.browser_download_url }
+    [pscustomobject][ordered]@{ version = $v; url = [string]$asset.browser_download_url; sha256 = $sha }
+}
+
+function Get-MailState($Config) {
+    if (-not (Test-MailpitInstalled)) { return $null }
+    [pscustomobject]@{
+        version  = [string](Get-CurrentVersion 'mailpit' '')
+        previous = [string](Get-PreviousVersion 'mailpit' '')
+        url      = (Get-MailUrl $Config)
+        active   = [bool](Test-MailActive)
+        state    = (Get-ComponentState 'mailpit')
+        smtpPort = (Get-SmtpPort $Config)
+    }
 }
 
 # ---------------------------------------------------------------- Xdebug
@@ -1629,22 +1993,29 @@ function Write-HostsPending {
     Write-Host $script:HostsPendingMark
 }
 
+# hosts'ta olmasi gereken alan adlari: siteler + phpMyAdmin
+function Get-HostsDomains {
+    $d = @(Get-Sites | ForEach-Object { $_.domain })
+    if (Test-PmaActive) { $d += Get-PmaDomain (Get-StackConfig) }
+    if (Test-MailActive) { $d += Get-MailDomain (Get-StackConfig) }
+    $d
+}
+
 # hosts'taki phpserver kayitlarini site listesiyle birebir esitler (eksikleri ekler, eskileri siler)
 function Sync-Hosts {
     Assert-Admin
     $lines = @(Get-HostsLines | Where-Object { $_ -notmatch [regex]::Escape($script:HostsMark) })
-    $sites = @(Get-Sites)
-    foreach ($s in $sites) { $lines += "127.0.0.1`t$($s.domain) www.$($s.domain)`t$($script:HostsMark)" }
+    $domains = @(Get-HostsDomains)
+    foreach ($d in $domains) { $lines += "127.0.0.1`t$d www.$d`t$($script:HostsMark)" }
     Save-HostsLines $lines
-    Write-Ok "hosts guncellendi ($($sites.Count) site)"
+    Write-Ok "hosts guncellendi ($($domains.Count) adres)"
 }
 
 # Esitleme gerekiyor mu? (eksik site kaydi ya da silinmis bir sitenin kaydi kalmis)
 function Test-HostsPending {
     try { $lines = @(Get-HostsLines) } catch { return $true }
-    $sites = @(Get-Sites)
-    foreach ($s in $sites) { if (-not (Test-HostsEntry $s.domain $lines)) { return $true } }
-    $domains = @($sites | ForEach-Object { $_.domain })
+    $domains = @(Get-HostsDomains)
+    foreach ($d in $domains) { if (-not (Test-HostsEntry $d $lines)) { return $true } }
     foreach ($l in ($lines | Where-Object { $_ -match [regex]::Escape($script:HostsMark) })) {
         $d = ($l.Trim() -split '\s+')[1]
         if ($domains -notcontains $d) { return $true }
@@ -1700,6 +2071,8 @@ function Add-Site {
     $c = Get-StackConfig
     $Name = $Name.ToLower()
     if ($Name -notmatch '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$') { throw "Gecersiz site adi '$Name'. Kucuk harf, rakam ve tire kullanin." }
+    if ($Name -eq 'phpmyadmin') { throw "'$Name' adi phpMyAdmin icin ayrilmistir (https://$(Get-PmaDomain $c)). Baska bir ad secin." }
+    if ($Name -eq 'mail') { throw "'$Name' adi Mailpit icin ayrilmistir (https://$(Get-MailDomain $c)). Baska bir ad secin." }
     if (Test-Path (Join-Root 'config' 'sites' "$Name.json")) { throw "$Name zaten var. Degistirmek icin: phpserver site php $Name <surum>" }
     if ($Php -ne 'default' -and -not (Test-PhpInstalled $Php)) { throw "PHP $Php kurulu degil. Kurulu olanlar: $((Get-PhpBranches) -join ', ')" }
 
@@ -1778,8 +2151,21 @@ function Set-Tld([string]$Tld) {
     $Tld = $Tld.ToLower().TrimStart('.')
     if ($Tld -notmatch '^[a-z][a-z0-9-]{1,30}$') { throw "Gecersiz uzanti '$Tld'. Ornek: local, test" }
     $c = Get-StackConfig
+    $oldPma = Get-PmaDomain $c
+    $oldMail = Get-MailDomain $c
     $c.tld = $Tld
     Save-StackConfig $c
+    if ((Test-PmaInstalled) -and $oldPma -ne (Get-PmaDomain $c)) {
+        New-PmaCert
+        foreach ($f in "$oldPma.pem", "$oldPma-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
+        Write-Ok "$oldPma -> $(Get-PmaDomain $c)"
+    }
+    if ((Test-MailpitInstalled) -and $oldMail -ne (Get-MailDomain $c)) {
+        New-MailCert
+        foreach ($f in "$oldMail.pem", "$oldMail-key.pem") { Remove-Item (Join-Root 'ssl' $f) -Force -ErrorAction SilentlyContinue }
+        foreach ($b in Get-PhpBranches) { Write-MailIniBlock $b }   # bloktaki adres aciklamasi
+        Write-Ok "$oldMail -> $(Get-MailDomain $c)"
+    }
     foreach ($s in @(Get-Sites)) {
         $old = $s.domain
         $new = "$($s.name).$Tld"
@@ -1851,6 +2237,40 @@ function Invoke-Doctor {
             $issues += '.htaccess icinde php_value/php_flag var (mod_php olmadan 500 hatasi verir; .user.ini dosyasina tasiyin)'
         }
         if ($issues.Count) { Write-Warn "$($s.domain): $($issues -join '; ')"; $problems++ } else { Write-Ok $s.domain }
+    }
+
+    Write-Step 'phpMyAdmin'
+    if (-not (Test-PmaInstalled)) { Write-Info 'Kurulu degil (kurmak icin: phpserver pma install)' }
+    else {
+        $pd = Get-PmaDomain $c
+        $issues = @()
+        if (-not (Test-PmaActive)) { $issues += "'phpmyadmin' adli bir site ayni adresi kullaniyor" }
+        if (-not (Test-Path (Get-PmaConfigPath))) { $issues += 'ayar dosyasi yok (phpserver pma install)' }
+        if (-not (Test-Path (Join-Root 'ssl' "$pd.pem"))) { $issues += 'sertifika yok' }
+        if (-not (Test-HostsEntry $pd)) { $issues += 'hosts kaydi yok (phpserver hosts sync)' }
+        if ($issues.Count) { Write-Warn "$pd`: $($issues -join '; ')"; $problems++ }
+        else { Write-Ok "$pd (phpMyAdmin $(Get-CurrentVersion 'phpmyadmin' ''))" }
+    }
+
+    Write-Step 'Mailpit'
+    if (-not (Test-MailpitInstalled)) { Write-Info 'Kurulu degil (kurmak icin: phpserver mail install)' }
+    else {
+        $md = Get-MailDomain $c
+        $issues = @()
+        if (-not (Test-MailActive)) { $issues += "'mail' adli bir site ayni adresi kullaniyor" }
+        if (-not (Get-MailpitProcess)) {
+            $issues += 'calismiyor (phpserver start mailpit)'
+            foreach ($p in (Get-SmtpPort $c), (Get-MailUiPort $c)) {
+                if (-not (Test-PortAvailable $p)) { $o = Get-PortOwner $p; $issues += "port $p baska program kullaniyor: $($o.Name) PID $($o.Pid)" }
+            }
+        }
+        if (-not (Get-ScheduledTask -TaskName $script:MailTask -ErrorAction SilentlyContinue)) { $issues += 'zamanlanmis gorev yok (phpserver mail install)' }
+        if (-not (Test-Path (Join-Root 'ssl' "$md.pem"))) { $issues += 'sertifika yok' }
+        if (-not (Test-HostsEntry $md)) { $issues += 'hosts kaydi yok (phpserver hosts sync)' }
+        $noIni = @(Get-PhpBranches | Where-Object { -not (Select-String -LiteralPath (Join-Root 'php' $_ 'php.ini') -SimpleMatch $script:MailBegin -Quiet) })
+        if ($noIni.Count) { $issues += "PHP $($noIni -join ', ') mail() ayari yok (phpserver mail install)" }
+        if ($issues.Count) { Write-Warn "$md`: $($issues -join '; ')"; $problems++ }
+        else { Write-Ok "$md (Mailpit $(Get-CurrentVersion 'mailpit' ''), SMTP 127.0.0.1:$(Get-SmtpPort $c))" }
     }
     Write-Host ''
     if ($problems) { Write-Host "$problems sorun bulundu." -ForegroundColor Yellow } else { Write-Host 'Her sey yolunda.' -ForegroundColor Green }

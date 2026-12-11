@@ -12,7 +12,7 @@ phpserver - yerel PHP gelistirme ortami
   phpserver panel                      Yonetim panelini tarayicida ac
   phpserver status                     Durum ozeti
   phpserver version                    Kurulu phpserver surumu
-  phpserver start|stop|restart [apache|mariadb]
+  phpserver start|stop|restart [apache|mariadb|mailpit]
   phpserver doctor                     Sorun tespiti (portlar, config, siteler)
   phpserver rebuild                    Apache yapilandirmasini yeniden uret
   phpserver lan on|off|status          Siteleri yerel agdaki cihazlarla paylas (http://IP:port)
@@ -38,9 +38,15 @@ phpserver - yerel PHP gelistirme ortami
   phpserver db use <11.8>              Aktif MariaDB surumunu degistir
   phpserver db shell                   MariaDB konsolu
 
+  phpserver pma                        phpMyAdmin'i tarayicida ac (https://phpmyadmin.local)
+  phpserver pma install                phpMyAdmin'i kur / onar
+
+  phpserver mail                       Mailpit'i (gelen e-postalar) tarayicida ac (https://mail.local)
+  phpserver mail install               Mailpit'i kur / onar (SMTP 127.0.0.1:1025)
+
   phpserver update check               Yeni surum var mi bak (internet)
   phpserver update                     Yeni surumleri kur (eskiler yedek olarak kalir)
-  phpserver update rollback <php|mariadb|apache> [dal]
+  phpserver update rollback <php|mariadb|apache|phpmyadmin|mailpit> [dal]
                                        Bir onceki surume geri don
   phpserver versions                   Kurulu tum surumler (yedekler dahil)
 
@@ -62,8 +68,11 @@ function Get-Opts([string[]]$a) {
 }
 
 function Get-Components([string]$which) {
-    if (-not $which -or $which -eq 'all') { return @('mariadb', 'apache') }
-    if (@('apache', 'mariadb') -notcontains $which) { throw "Bilinmeyen bilesen: $which (apache | mariadb)" }
+    if (-not $which -or $which -eq 'all') {
+        if (Test-MailpitInstalled) { return @('mariadb', 'apache', 'mailpit') }
+        return @('mariadb', 'apache')
+    }
+    if (@('apache', 'mariadb', 'mailpit') -notcontains $which) { throw "Bilinmeyen bilesen: $which (apache | mariadb | mailpit)" }
     @($which)
 }
 
@@ -86,6 +95,8 @@ try {
             Write-Host "MariaDB  : $($s.MariaDb)  ($($s.MariaDbActive), port $($c.ports.db))"
             Write-Host "PHP      : varsayilan $($s.PhpDefault)  (kurulu: $($s.PhpInstalled -join ', '))"
             Write-Host "Mod      : $($s.Mode)   Siteler: $($s.Sites)"
+            if (Test-PmaInstalled) { Write-Host "phpMyAdmin: $(Get-CurrentVersion 'phpmyadmin' '')  ($(Get-PmaUrl $c))" }
+            if (Test-MailpitInstalled) { Write-Host "Mailpit  : $(Get-ComponentState 'mailpit')  ($(Get-CurrentVersion 'mailpit' ''), $(Get-MailUrl $c), SMTP 127.0.0.1:$(Get-SmtpPort $c))" }
         }
         'start' { foreach ($x in Get-Components $sub) { Start-Component $x } }
         'stop' { foreach ($x in Get-Components $sub) { Stop-Component $x } }
@@ -213,16 +224,43 @@ try {
             }
         }
 
+        'pma' {
+            switch ($sub) {
+                '' {
+                    if (-not (Test-PmaInstalled)) { throw 'phpMyAdmin kurulu degil. Kurmak icin: phpserver pma install' }
+                    $u = Get-PmaUrl (Get-StackConfig)
+                    Start-Process $u
+                    Write-Info $u
+                }
+                'install' { Install-PhpMyAdminFull }
+                default { throw 'Kullanim: phpserver pma [install]' }
+            }
+        }
+
+        'mail' {
+            switch ($sub) {
+                '' {
+                    if (-not (Test-MailpitInstalled)) { throw 'Mailpit kurulu degil. Kurmak icin: phpserver mail install' }
+                    $c = Get-StackConfig
+                    $u = Get-MailUrl $c
+                    Start-Process $u
+                    Write-Info "$u  (SMTP 127.0.0.1:$(Get-SmtpPort $c))"
+                }
+                'install' { Install-MailpitFull }
+                default { throw 'Kullanim: phpserver mail [install]' }
+            }
+        }
+
         'update' {
             switch ($sub) {
                 'check' {
                     $i = Get-UpdateInfo
                     if (-not $i.items.Count) { Write-Ok 'Her sey guncel' }
-                    foreach ($it in $i.items) { Write-Host ("  {0,-8} {1,-5} {2} -> {3}" -f $it.kind, $it.branch, $it.current, $it.latest) }
+                    foreach ($it in $i.items) { Write-Host ("  {0,-10} {1,-5} {2} -> {3}" -f $it.kind, $it.branch, $it.current, $it.latest) }
                     if ($i.items.Count) { Write-Host "`nKurmak icin: phpserver update" }
                 }
                 'rollback' {
-                    if (-not $rest) { throw 'Kullanim: phpserver update rollback <php|mariadb|apache> [dal]' }
+                    if (-not $rest) { throw 'Kullanim: phpserver update rollback <php|mariadb|apache|phpmyadmin|mailpit> [dal]' }
                     $b = if ($rest.Count -gt 1) { $rest[1] } else { '' }
                     Undo-Update $rest[0] $b
                 }
@@ -237,14 +275,16 @@ try {
             $rows += , @('apache', '', (Get-CurrentVersion 'apache' ''), (Get-VersionDirs 'apache' ''))
             foreach ($b in Get-PhpBranches) { $rows += , @('php', $b, (Get-CurrentVersion 'php' $b), (Get-VersionDirs 'php' $b)) }
             foreach ($b in Get-MariaDbBranches) { $rows += , @('mariadb', $b, (Get-CurrentVersion 'mariadb' $b), (Get-VersionDirs 'mariadb' $b)) }
+            if (Test-PmaInstalled) { $rows += , @('phpmyadmin', '', (Get-CurrentVersion 'phpmyadmin' ''), (Get-VersionDirs 'phpmyadmin' '')) }
+            if (Test-MailpitInstalled) { $rows += , @('mailpit', '', (Get-CurrentVersion 'mailpit' ''), (Get-VersionDirs 'mailpit' '')) }
             foreach ($r in $rows) {
                 $others = @($r[3] | Where-Object { $_ -ne $r[2] })
                 $bak = if ($others) { "  (yedek: $($others -join ', '))" } else { '' }
-                Write-Host ("  {0,-8} {1,-5} {2}{3}" -f $r[0], $r[1], $r[2], $bak)
+                Write-Host ("  {0,-10} {1,-5} {2}{3}" -f $r[0], $r[1], $r[2], $bak)
             }
             foreach ($b in Get-PhpBranches) {
                 $xv = Get-XdebugVersion $b
-                if ($xv) { Write-Host ("  {0,-8} {1,-5} {2}  ({3})" -f 'xdebug', $b, $xv, $(if (Test-XdebugEnabled $b) { 'acik' } else { 'kapali' })) }
+                if ($xv) { Write-Host ("  {0,-10} {1,-5} {2}  ({3})" -f 'xdebug', $b, $xv, $(if (Test-XdebugEnabled $b) { 'acik' } else { 'kapali' })) }
             }
         }
 

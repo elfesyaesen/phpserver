@@ -44,6 +44,10 @@ Invoke-Step 'servis' { try { Stop-Component 'apache' } catch { }; try { Stop-Com
 
 Write-Step 'Panel'
 Invoke-Step 'panel' { Unregister-ScheduledTask -TaskName 'phpserver-panel' -Confirm:$false -ErrorAction SilentlyContinue }
+Invoke-Step 'mailpit' {
+    Stop-ScheduledTask -TaskName 'phpserver-mailpit' -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName 'phpserver-mailpit' -Confirm:$false -ErrorAction SilentlyContinue
+}
 Invoke-Step 'islemler' {
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

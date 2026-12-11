@@ -48,5 +48,12 @@ if (isset($_GET['phpinfo'])) { phpinfo(); exit; }
 
 <h2>Veritabani</h2>
 <p>MariaDB <?= $h($stack['mariadbActive'] ?? '?') ?> &middot; <code>127.0.0.1:<?= $h($stack['ports']['db'] ?? 3306) ?></code> &middot; kullanici <code>root</code></p>
+<?php if (is_file($root . '/phpmyadmin/current/index.php')): $pma = 'https://phpmyadmin.' . ($stack['tld'] ?? 'local') . $suffix . '/'; ?>
+<p>Yonetim: <a href="<?= $h($pma) ?>"><?= $h($pma) ?></a> (phpMyAdmin)</p>
+<?php endif; ?>
+<?php if (is_file($root . '/mailpit/current/mailpit.exe')): $mail = 'https://mail.' . ($stack['tld'] ?? 'local') . $suffix . '/'; ?>
+<h2>E-posta</h2>
+<p>Projelerin gonderdigi e-postalar gercek alicilara gitmez: <a href="<?= $h($mail) ?>"><?= $h($mail) ?></a> (Mailpit) &middot; SMTP <code>127.0.0.1:<?= $h($stack['ports']['smtp'] ?? 1025) ?></code></p>
+<?php endif; ?>
 </body>
 </html>

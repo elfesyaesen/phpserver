@@ -8,6 +8,8 @@ XAMPP/WAMP yerine kullandığımız yerel PHP geliştirme ortamı.
 | PHP | 8.6, 8.5 (varsayılan), 8.4 |
 | MariaDB | 12.3, 11.8 (varsayılan), 11.4 |
 | SSL | mkcert ile her siteye geçerli sertifika |
+| phpMyAdmin | 5.2 (`https://phpmyadmin.local`) |
+| Mailpit | e-posta test aracı (`https://mail.local`) |
 
 Siteler `https://<ad>.local` adresinde açılır.
 
@@ -55,6 +57,37 @@ Panelden yapabilecekleriniz:
 - Logları görme
 - Sorun tespiti
 
+## phpMyAdmin
+
+Veritabanlarınızı tarayıcıdan yönetmek için **https://phpmyadmin.local** adresini açın (panelde sol menüde **phpMyAdmin**, ya da `phpserver pma`). Giriş otomatiktir, kullanıcı adı ve şifre sorulmaz.
+
+- Sadece bu bilgisayardan açılır. Yerel ağ paylaşımı açık olsa da ağdaki diğer cihazlar phpMyAdmin'e erişemez.
+- Varsayılan PHP sürümüyle çalışır ve `phpserver update` ile diğer bileşenler gibi güncellenir. Sorun çıkarsa **Güncellemeler → Geri al** ile önceki sürüme dönebilirsiniz.
+- Büyük `.sql` dosyaları için sınır 256 MB'tır (php.ini: `upload_max_filesize`, `post_max_size`).
+- `phpmyadmin` adı site adı olarak kullanılamaz.
+- Adres açılmıyorsa `phpserver doctor` çalıştırın; kurulum eksikse `phpserver pma install` onarır.
+
+## E-posta testi (Mailpit)
+
+Projelerinizin gönderdiği e-postalar (kayıt onayı, şifre sıfırlama, sipariş bildirimi…) gerçek alıcılara **gitmez**; Mailpit'te toplanır. Gelen e-postaları görmek için **https://mail.local** adresini açın (panelde sol menüde **E-postalar**, ya da `phpserver mail`).
+
+- **PHP `mail()` ve WordPress:** ayar gerekmez, phpserver php.ini'yi buna göre ayarlar.
+- **Laravel, Symfony ve SMTP kullanan diğer projeler:** sunucu `127.0.0.1`, port `1025`, şifreleme yok. Laravel `.env`:
+
+  ```ini
+  MAIL_MAILER=smtp
+  MAIL_HOST=127.0.0.1
+  MAIL_PORT=1025
+  MAIL_USERNAME=null
+  MAIL_PASSWORD=null
+  MAIL_ENCRYPTION=null
+  ```
+
+  Kullanıcı adı ve şifre girilmişse de kabul edilir.
+- Mesajlar bilgisayar yeniden başlasa da saklanır (en fazla 500; eskiler otomatik silinir).
+- Sadece bu bilgisayardan erişilir. Mailpit bilgisayar açılınca kendiliğinden başlar; panelde **Araçlar ve Loglar → Servisler**'den durdurup başlatabilirsiniz (`phpserver stop mailpit`).
+- 1025 ya da 8025 portunu başka bir program (ör. başka bir Mailpit/MailHog) kullanıyorsa Mailpit başlamaz; `phpserver doctor` hangi program olduğunu söyler.
+
 ## Komut satırı
 
 ```text
@@ -73,6 +106,11 @@ phpserver php remove 8.3                        PHP dalını kaldır (varsayıla
 phpserver db use 12.3                           aktif MariaDB
 phpserver db list | shell
 
+phpserver pma                                   phpMyAdmin'i tarayıcıda aç
+phpserver pma install                           phpMyAdmin'i kur / onar
+phpserver mail                                  gelen e-postaları (Mailpit) aç
+phpserver mail install                          Mailpit'i kur / onar
+
 phpserver xdebug on 8.5 | off 8.5 | status
 
 phpserver update check                          yeni sürüm var mı?
@@ -83,7 +121,7 @@ phpserver versions                              kurulu sürümler ve yedekler
 phpserver hosts sync                            hosts kayıtlarını site listesiyle eşitle (yönetici)
 phpserver tld local                             alan adı uzantısını değiştir
 
-phpserver status | start | stop | restart [apache|mariadb]
+phpserver status | start | stop | restart [apache|mariadb|mailpit]
 phpserver doctor                                sorun tespiti
 ```
 
@@ -91,7 +129,7 @@ Projede `public\index.php` varsa (Laravel, Symfony vb.) belge kökü otomatik ol
 
 ## Güncelleme
 
-PHP ve MariaDB yaklaşık ayda bir küçük güncelleme yayınlar (ör. 8.5.13 → 8.5.14). Bunları kurmak için:
+PHP ve MariaDB yaklaşık ayda bir küçük güncelleme yayınlar (ör. 8.5.13 → 8.5.14). phpMyAdmin ve Mailpit'in yeni sürümleri de aynı yerden kurulur. Bunları kurmak için:
 
 1. Panelde **Güncellemeler → Kontrol et** düğmesine basın.
 2. Yeni sürüm varsa **Güncelle** düğmesine basın.
@@ -183,9 +221,13 @@ C:\phpserver\
   apache\<sürüm>\  apache\current → aktif sürüm
   php\<8.5.13>\    php\8.5 → dalın aktif yaması    php\default → varsayılan
   mariadb\<sürüm>\ mariadb\11.8 → ...
+  phpmyadmin\<sürüm>\  phpmyadmin\current → aktif sürüm
+  mailpit\<sürüm>\     mailpit\current → aktif sürüm
   xdebug\<dal>\<sürüm>\php_xdebug.dll
   data\mariadb\<dal>\     veritabanları
+  data\mailpit\           yakalanan e-postalar
   config\stack.json       genel ayarlar
+  config\phpmyadmin.inc.php  phpMyAdmin ayarları (üretilir, elle düzenlemeyin)
   config\sites\*.json     site tanımları
   generated\apache\       üretilen Apache config (elle düzenlemeyin)
 ```
