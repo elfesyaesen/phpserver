@@ -29,5 +29,7 @@
     </LocationMatch>
 
     ErrorLog  "{{ROOT}}/logs/apache/phpmyadmin-error.log"
-    CustomLog "{{ROOT}}/logs/apache/phpmyadmin-access.log" combined
+    <IfDefine !PHPSERVER_NO_ACCESS_LOG>
+        CustomLog "{{ROOT}}/logs/apache/phpmyadmin-access.log" combined
+    </IfDefine>
 </VirtualHost>

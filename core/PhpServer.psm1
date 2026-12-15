@@ -25,10 +25,16 @@ function Join-Root {
 
 function ConvertTo-FwdPath([string]$Path) { $Path -replace '\\', '/' }
 
-function Write-Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
-function Write-Ok([string]$m) { Write-Host "  [OK] $m" -ForegroundColor Green }
-function Write-Info([string]$m) { Write-Host "  $m" }
-function Write-Warn([string]$m) { Write-Host "  [UYARI] $m" -ForegroundColor Yellow }
+# $script:MsgLog doluysa (doctor -json) mesajlar ekrana yazilmaz, listeye eklenir
+$script:MsgLog = $null
+function Add-MsgLog([string]$Type, [string]$m) {
+    if ($null -eq $script:MsgLog) { return $false }
+    [void]$script:MsgLog.Add([pscustomobject]@{ type = $Type; text = $m }); $true
+}
+function Write-Step([string]$m) { if (-not (Add-MsgLog 'step' $m)) { Write-Host "==> $m" -ForegroundColor Cyan } }
+function Write-Ok([string]$m) { if (-not (Add-MsgLog 'ok' $m)) { Write-Host "  [OK] $m" -ForegroundColor Green } }
+function Write-Info([string]$m) { if (-not (Add-MsgLog 'info' $m)) { Write-Host "  $m" } }
+function Write-Warn([string]$m) { if (-not (Add-MsgLog 'warn' $m)) { Write-Host "  [UYARI] $m" -ForegroundColor Yellow } }
 
 function New-Dir([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Force -Path $Path | Out-Null }
@@ -383,6 +389,7 @@ function Build-ApacheConfig {
     $c = Get-StackConfig
     $root = ConvertTo-FwdPath $script:Root
     foreach ($d in 'logs\apache', 'logs\sites', 'tmp', 'www') { New-Dir (Join-Root $d) }
+    Initialize-ApacheCustom
 
     $vars = @{
         ROOT       = $root
@@ -860,6 +867,7 @@ function Get-StackState {
     }
     [pscustomobject]@{
         version = (Get-PhpserverVersion)
+        root    = $script:Root
         config  = $c
         apache  = [pscustomobject]@{
             state    = (Get-ComponentState 'apache')
@@ -2272,8 +2280,276 @@ function Invoke-Doctor {
         if ($issues.Count) { Write-Warn "$md`: $($issues -join '; ')"; $problems++ }
         else { Write-Ok "$md (Mailpit $(Get-CurrentVersion 'mailpit' ''), SMTP 127.0.0.1:$(Get-SmtpPort $c))" }
     }
+    if ($null -ne $script:MsgLog) { return $problems }
     Write-Host ''
     if ($problems) { Write-Host "$problems sorun bulundu." -ForegroundColor Yellow } else { Write-Host 'Her sey yolunda.' -ForegroundColor Green }
+}
+
+# Panel icin: kontrol sonuclari JSON olarak ({ problems, items: [{ type: step|ok|warn|info, text }] })
+function Invoke-DoctorJson {
+    $script:MsgLog = New-Object Collections.ArrayList
+    try { $n = Invoke-Doctor } finally { $items = @($script:MsgLog); $script:MsgLog = $null }
+    [pscustomobject]@{ problems = [int]$n; items = $items } | ConvertTo-Json -Depth 4 -Compress
+}
+
+# ---------------------------------------------------------------- kullanici ayar dosyalari
+# Panel ve "phpserver config" ayni yolu kullanir: yedekle -> yaz -> dogrula -> uygula.
+# Dogrulama ya da uygulama basarisiz olursa onceki dosya geri konur.
+#   apache              config\apache\custom.conf         (tum Apache icin; rebuild dokunmaz)
+#   apache-site:<ad>    config\apache\sites\<ad>.conf     (sitenin <VirtualHost> blogu icinde)
+#   mariadb:<dal>       data\mariadb\<dal>\my.custom.ini
+#   php:<dal>           php\<dal>\php.ini
+
+$script:ConfigBackupKeep = 10
+
+function Get-ApacheCustomPath { Join-Root 'config' 'apache' 'custom.conf' }
+function Get-SiteApacheCustomPath([string]$Name) { Join-Root 'config' 'apache' 'sites' "$Name.conf" }
+
+function Get-ApacheCustomDefault {
+    @(
+        '# Kendi Apache ayarlariniz (tum siteler icin). phpserver bu dosyaya dokunmaz.'
+        '# phpserver ayarlarindan sonra yuklenir; ayni ayari burada yazarsaniz sizinki gecerli olur.'
+        '# Kaydederken "httpd -t" ile kontrol edilir; hata varsa eski hali korunur.'
+        '#'
+        '# Ornekler:'
+        '#   Timeout 900'
+        '#   LoadModule brotli_module modules/mod_brotli.so'
+        '#   Define PHPSERVER_NO_ACCESS_LOG      (erisim loglarini kapatir, disk tasarrufu)'
+        ''
+    ) -join "`r`n"
+}
+
+function Get-SiteApacheCustomDefault([string]$Name) {
+    $d = $Name
+    try { $d = (Get-Site $Name).domain } catch { }
+    @(
+        "# $d icin ek Apache ayarlari. phpserver bu dosyaya dokunmaz."
+        '# Sitenin <VirtualHost> blogunun icine eklenir (HTTPS ve yerel ag adresi).'
+        '#'
+        '# Ornekler:'
+        '#   Header always set X-Frame-Options "SAMEORIGIN"'
+        '#   Alias /dosyalar "D:/paylasim"'
+        '#   <Directory "D:/paylasim">'
+        '#       Require all granted'
+        '#   </Directory>'
+        '#   ProxyPass /api http://127.0.0.1:3000/api'
+        ''
+    ) -join "`r`n"
+}
+
+function Initialize-ApacheCustom {
+    New-Dir (Join-Root 'config' 'apache' 'sites')
+    $f = Get-ApacheCustomPath
+    if (-not (Test-Path -LiteralPath $f)) { Write-TextFile $f (Get-ApacheCustomDefault) }
+}
+
+# Kimligi dosyaya cevirir; bilinmeyen/olmayan kimlik hata verir (panel yol degil kimlik gonderir)
+function Resolve-ConfigFile([string]$Id) {
+    if ($Id -eq 'apache') {
+        return [pscustomobject]@{ Id = $Id; Kind = 'apache'; Path = (Get-ApacheCustomPath); Label = 'Apache ayarlari'; Branch = ''; Site = '' }
+    }
+    if ($Id -match '^apache-site:([a-z0-9]([a-z0-9-]*[a-z0-9])?)$') {
+        $n = $Matches[1]
+        $s = Get-Site $n
+        return [pscustomobject]@{ Id = $Id; Kind = 'apache'; Path = (Get-SiteApacheCustomPath $n); Label = "$($s.domain) Apache ayarlari"; Branch = ''; Site = $n }
+    }
+    if ($Id -match '^mariadb:(\d+\.\d+)$') {
+        $b = $Matches[1]
+        if ((Get-MariaDbBranches) -notcontains $b) { throw "MariaDB $b kurulu degil" }
+        return [pscustomobject]@{ Id = $Id; Kind = 'mariadb'; Path = (Join-Path (Get-MariaDbDataDir $b) 'my.custom.ini'); Label = "MariaDB $b ayarlari (my.custom.ini)"; Branch = $b; Site = '' }
+    }
+    if ($Id -match '^php:(\d+\.\d+)$') {
+        $b = $Matches[1]
+        if (-not (Test-PhpInstalled $b)) { throw "PHP $b kurulu degil" }
+        return [pscustomobject]@{ Id = $Id; Kind = 'php'; Path = (Join-Root 'php' $b 'php.ini'); Label = "PHP $b php.ini"; Branch = $b; Site = '' }
+    }
+    throw "Bilinmeyen ayar dosyasi: $Id (ornek: apache, apache-site:projem, mariadb:11.8, php:8.5)"
+}
+
+function Get-ConfigBackupDir($Cfg) { Join-Root 'config' 'backups' ($Cfg.Id -replace ':', '-') }
+
+function Get-ConfigText($Cfg) {
+    if (Test-Path -LiteralPath $Cfg.Path) { return [IO.File]::ReadAllText($Cfg.Path) }
+    if ($Cfg.Id -eq 'apache') { return Get-ApacheCustomDefault }
+    if ($Cfg.Site) { return Get-SiteApacheCustomDefault $Cfg.Site }
+    if ($Cfg.Kind -eq 'mariadb') { return "# Kendi MariaDB ayarlarinizi buraya yazin; phpserver bu dosyaya dokunmaz.`r`n[mysqld]`r`n" }
+    ''
+}
+
+function Backup-ConfigFile($Cfg) {
+    if (-not (Test-Path -LiteralPath $Cfg.Path)) { return $null }
+    $dir = Get-ConfigBackupDir $Cfg
+    New-Dir $dir
+    $f = Join-Path $dir ((Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.bak')
+    Copy-Item -LiteralPath $Cfg.Path $f -Force
+    Get-ChildItem -LiteralPath $dir -Filter '*.bak' | Sort-Object Name -Descending | Select-Object -Skip $script:ConfigBackupKeep | Remove-Item -Force
+    $f
+}
+
+function Get-ConfigHistory([string]$Id) {
+    $dir = Get-ConfigBackupDir (Resolve-ConfigFile $Id)
+    if (-not (Test-Path $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Filter '*.bak' | Sort-Object Name -Descending)
+}
+
+# Dosya yerindeyken kontrol eder. Sorun yoksa '' doner, varsa hata metni.
+function Test-ConfigFile($Cfg) {
+    switch ($Cfg.Kind) {
+        'apache' {
+            $r = Invoke-Native (Get-HttpdExe) @('-t', '-f', (Get-HttpdConf))
+            if ($r.Code -ne 0) { return $r.Output }
+        }
+        'php' {
+            # kullanicinin display_errors/log_errors ayarindan bagimsiz: uyarilar her zaman ciktiya gelir, loga yazilmaz
+            $r = Invoke-Native (Join-Root 'php' $Cfg.Branch 'php.exe') @('-c', $Cfg.Path, '-d', 'display_startup_errors=1', '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-r', 'echo 1;')
+            if ($r.Code -ne 0 -or $r.Output -match '(?i)warning|unable|fatal|parse error|syntax error') { return $r.Output }
+        }
+        'mariadb' {
+            $ini = Join-Path (Get-MariaDbDataDir $Cfg.Branch) 'my.ini'
+            $r = Invoke-Native (Join-Root 'mariadb' $Cfg.Branch 'bin' 'mariadbd.exe') @("--defaults-file=$ini", '--help', '--verbose')
+            $errs = @($r.Output -split "`n" | Where-Object { $_ -match '\[ERROR\]' } | ForEach-Object { $_ -replace '^.*?\[ERROR\]\s*(Buffered error:\s*)?', '' })
+            if ($errs.Count) { return ($errs -join "`n") }
+        }
+    }
+    ''
+}
+
+# Degisikligi calisan servise uygular
+function Invoke-ConfigApply($Cfg) {
+    switch ($Cfg.Kind) {
+        { $_ -in 'apache', 'php' } { Update-Apache }
+        'mariadb' {
+            $c = Get-StackConfig
+            if ($Cfg.Branch -eq $c.mariadbActive -and (Get-ComponentState 'mariadb') -eq 'calisiyor') {
+                Stop-Component 'mariadb'
+                Start-Component 'mariadb'
+            } elseif ($Cfg.Branch -ne $c.mariadbActive) {
+                Write-Info "MariaDB $($Cfg.Branch) aktif degil; ayarlar bu surume gecildiginde kullanilir"
+            }
+        }
+    }
+}
+
+function Save-ConfigFile([string]$Id, [string]$Content) {
+    Assert-Admin
+    $cfg = Resolve-ConfigFile $Id
+    $Content = ($Content -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n"
+    if ($Content.Length -gt 1MB) { throw 'Dosya cok buyuk (en fazla 1 MB)' }
+    if ($cfg.Kind -eq 'php' -and $Content.Trim().Length -lt 10) { throw 'php.ini bos birakilamaz' }
+    $existed = Test-Path -LiteralPath $cfg.Path
+    if ($existed -and ([IO.File]::ReadAllText($cfg.Path) -ceq $Content)) { Write-Ok 'Degisiklik yok'; return }
+    if ($cfg.Kind -eq 'apache') {
+        # eski surumden gelen httpd.conf kullanici dosyalarini henuz yuklemiyor olabilir
+        Initialize-ApacheCustom
+        if (-not (Select-String -LiteralPath (Get-HttpdConf) -SimpleMatch 'config/apache/custom.conf' -Quiet)) { Build-ApacheConfig }
+    }
+    $bak = Backup-ConfigFile $cfg
+    $undo = {
+        if ($bak) { Copy-Item -LiteralPath $bak $cfg.Path -Force } else { Remove-Item -LiteralPath $cfg.Path -Force -ErrorAction SilentlyContinue }
+    }
+    Write-TextFile $cfg.Path $Content
+    $err = Test-ConfigFile $cfg
+    if ($err) {
+        & $undo
+        if ($bak) { Remove-Item -LiteralPath $bak -Force }
+        throw "Ayar dosyasinda hata var; degisiklik kaydedilmedi, eski hali korundu.`n$err"
+    }
+    try { Invoke-ConfigApply $cfg }
+    catch {
+        $msg = $_.Exception.Message
+        & $undo
+        try { Invoke-ConfigApply $cfg; if ($cfg.Kind -eq 'mariadb' -and (Get-ComponentState 'mariadb') -ne 'calisiyor') { Start-Component 'mariadb' } } catch { }
+        throw "Ayarlar uygulanamadi; onceki dosyaya donuldu.`n$msg"
+    }
+    $note = if ($bak) { " (yedek: $(Split-Path $bak -Leaf))" } else { '' }
+    Write-Ok "$($cfg.Label) kaydedildi ve uygulandi$note"
+}
+
+function Restore-ConfigBackup([string]$Id, [string]$Name) {
+    if ($Name -notmatch '^\d{8}-\d{6}-\d{3}\.bak$') { throw "Gecersiz yedek adi: $Name" }
+    $cfg = Resolve-ConfigFile $Id
+    $f = Join-Path (Get-ConfigBackupDir $cfg) $Name
+    if (-not (Test-Path -LiteralPath $f)) { throw "Yedek bulunamadi: $Name" }
+    Save-ConfigFile $Id ([IO.File]::ReadAllText($f))
+    Write-Ok "$Name yedegi geri yuklendi"
+}
+
+# Komut satiri: dosyanin kopyasini Not Defteri'nde acar; kapatinca dogrulayip kaydeder
+function Edit-ConfigFile([string]$Id) {
+    $cfg = Resolve-ConfigFile $Id
+    $tmp = Join-Root 'tmp' ("edit-" + ($Id -replace '[:.]', '-') + '.txt')
+    Write-TextFile $tmp (Get-ConfigText $cfg)
+    $before = [IO.File]::ReadAllText($tmp)
+    Write-Info "$($cfg.Label) Not Defteri'nde acildi. Kaydedip kapatinca kontrol edilip uygulanacak."
+    Start-Process notepad.exe -ArgumentList "`"$tmp`"" -Wait
+    $after = [IO.File]::ReadAllText($tmp)
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if ($after -ceq $before) { Write-Info 'Degisiklik yapilmadi'; return }
+    Save-ConfigFile $Id $after
+}
+
+# Site icin sertifikayi yeniden uretir (sure doldu / dosya silindi)
+function Update-SiteCert([string]$Name) {
+    Assert-Admin
+    $s = Get-Site $Name
+    New-Cert $s.domain (Get-SiteCertNames $s.domain)
+    Update-Apache
+    Write-Ok "$($s.domain) sertifikasi yenilendi"
+}
+
+# Servis ayrintilari (panel Araclar > Servisler): PID, baslama zamani, bellek, portlar
+function Get-ServiceDetails {
+    $c = Get-StackConfig
+    $root = $script:Root
+    $info = {
+        param($procs, $ports, $state)
+        $procs = @($procs | Where-Object { $_ })
+        $first = $procs | Sort-Object StartTime | Select-Object -First 1
+        [pscustomobject]@{
+            state    = $state
+            pid      = if ($first) { $first.Id } else { $null }
+            started  = if ($first -and $first.StartTime) { $first.StartTime.ToString('yyyy-MM-ddTHH:mm:ss') } else { $null }
+            memoryMB = if ($procs.Count) { [math]::Round((($procs | Measure-Object WorkingSet64 -Sum).Sum) / 1MB) } else { 0 }
+            procs    = $procs.Count
+            ports    = @($ports)
+        }
+    }
+    $byPath = { param($name, $dir) @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }) }
+    $apachePorts = @($c.ports.http, $c.ports.https)
+    if (Test-LanEnabled $c) { $apachePorts += @(Get-Sites | Where-Object { Test-SiteLanShared $_ } | ForEach-Object { [int]$_.lanPort }) }
+    $r = [ordered]@{
+        apache  = & $info (& $byPath 'httpd' (Join-Path $root 'apache')) $apachePorts (Get-ComponentState 'apache')
+        mariadb = & $info (& $byPath 'mariadbd' (Join-Path $root 'mariadb')) @($c.ports.db) (Get-ComponentState 'mariadb')
+    }
+    if (Test-MailpitInstalled) {
+        $r.mailpit = & $info (& $byPath 'mailpit' (Join-Path $root 'mailpit')) @((Get-SmtpPort $c), (Get-MailUiPort $c)) (Get-ComponentState 'mailpit')
+    }
+    [pscustomobject]$r
+}
+
+# Bilgi sekmesi: PHP (php -i), Apache (moduller + derleme bilgisi), MariaDB (degiskenler)
+function Get-ComponentInfo([string]$Kind, [string]$Branch) {
+    $c = Get-StackConfig
+    switch ($Kind) {
+        'php' {
+            if (-not (Test-PhpInstalled $Branch)) { throw "PHP $Branch kurulu degil" }
+            (Invoke-Native (Join-Root 'php' $Branch 'php.exe') @('-c', (Join-Root 'php' $Branch 'php.ini'), '-i')).Output
+        }
+        'apache' {
+            $v = (Invoke-Native (Get-HttpdExe) @('-V', '-f', (Get-HttpdConf))).Output
+            $m = (Invoke-Native (Get-HttpdExe) @('-M', '-f', (Get-HttpdConf))).Output
+            "$v`n`n$m"
+        }
+        'mariadb' {
+            if ((Get-ComponentState 'mariadb') -ne 'calisiyor') { throw 'MariaDB calismiyor; degiskenleri gormek icin baslatin' }
+            $a = @('-uroot', '-h127.0.0.1', "-P$($c.ports.db)", '--batch', '--skip-column-names', '-e', 'SHOW GLOBAL VARIABLES')
+            if ($c.dbRootPassword) { $a = @("-p$($c.dbRootPassword)") + $a }
+            $r = Invoke-Native (Join-Root 'mariadb' $c.mariadbActive 'bin' 'mariadb.exe') $a
+            if ($r.Code -ne 0) { throw $r.Output }
+            ($r.Output -split "`n" | ForEach-Object { $_ -replace "`t", ' = ' }) -join "`n"
+        }
+        default { throw "Bilinmeyen bilgi: $Kind (php | apache | mariadb)" }
+    }
 }
 
 Export-ModuleMember -Function *

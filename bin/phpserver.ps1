@@ -24,7 +24,7 @@ phpserver - yerel PHP gelistirme ortami
 
   phpserver php list                   Kurulu PHP surumleri
   phpserver php use <8.5>              Varsayilan PHP surumunu degistir
-  phpserver php ini [8.5]              php.ini dosyasini Not Defteri'nde ac
+  phpserver php ini [8.5]              php.ini dosyasini Not Defteri'nde duzenle (kontrol edilip uygulanir)
   phpserver php available              Kurulabilecek yeni PHP dallari (internet)
   phpserver php install <8.7>          Yeni bir PHP dalini mevcutlarin yanina kur
   phpserver php remove <8.4>           Bir PHP dalini kaldir (kullanilmiyorsa)
@@ -52,6 +52,17 @@ phpserver - yerel PHP gelistirme ortami
 
   phpserver xdebug status
   phpserver xdebug on|off [8.5]        Xdebug ac/kapat (varsayilan: varsayilan PHP)
+
+  phpserver apache conf [site]         Apache ayarlarini (genel ya da siteye ozel) Not Defteri'nde duzenle
+  phpserver db conf [11.8]             MariaDB ayarlarini (my.custom.ini) duzenle
+  phpserver config list                Duzenlenebilir ayar dosyalari
+  phpserver config edit <kimlik>       apache | apache-site:<ad> | mariadb:<dal> | php:<dal>
+  phpserver config history <kimlik>    Yedekler (her kayitta alinir, son 10 tanesi saklanir)
+  phpserver config restore <kimlik> <yedek>
+                                       Kaydetmeden once kontrol edilir; hata varsa eski hali korunur.
+  phpserver site cert <ad>             Sitenin SSL sertifikasini yeniden uret
+  phpserver info php <8.5>|apache|mariadb
+                                       PHP bilgisi (php -i), Apache modulleri, MariaDB degiskenleri
 '@ | Write-Host
 }
 
@@ -102,7 +113,42 @@ try {
         'stop' { foreach ($x in Get-Components $sub) { Stop-Component $x } }
         'restart' { foreach ($x in Get-Components $sub) { Stop-Component $x; Start-Component $x } }
         'rebuild' { Update-Apache; Write-Ok 'Yapilandirma yeniden uretildi' }
-        'doctor' { Invoke-Doctor }
+        'doctor' { if ($sub -eq '-json') { Invoke-DoctorJson } else { Invoke-Doctor } }
+        'services' { Get-ServiceDetails | ConvertTo-Json -Depth 4 -Compress }
+        'info' {
+            if (-not $sub) { throw 'Kullanim: phpserver info php <dal> | apache | mariadb' }
+            $b = if ($rest) { $rest[0] } else { (Get-StackConfig).phpDefault }
+            Get-ComponentInfo $sub $b | Write-Output
+        }
+        'config' {
+            $usage = 'Kullanim: phpserver config list | edit <kimlik> | history <kimlik> | restore <kimlik> <yedek>'
+            switch ($sub) {
+                'list' {
+                    $ids = @('apache') + @(Get-Sites | ForEach-Object { "apache-site:$($_.name)" }) +
+                        @(Get-MariaDbBranches | ForEach-Object { "mariadb:$_" }) + @(Get-PhpBranches | ForEach-Object { "php:$_" })
+                    foreach ($i in $ids) { $f = Resolve-ConfigFile $i; Write-Host ("  {0,-28} {1}" -f $i, $f.Path) }
+                }
+                'edit' { if (-not $rest) { throw $usage }; Edit-ConfigFile $rest[0] }
+                'history' {
+                    if (-not $rest) { throw $usage }
+                    $h = Get-ConfigHistory $rest[0]
+                    if (-not $h.Count) { Write-Info 'Yedek yok' }
+                    foreach ($f in $h) { Write-Host ("  {0}  {1}  {2,8} bayt" -f $f.Name, $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'), $f.Length) }
+                }
+                'restore' { if ($rest.Count -lt 2) { throw $usage }; Restore-ConfigBackup $rest[0] $rest[1] }
+                'show' { if (-not $rest) { throw $usage }; Get-ConfigText (Resolve-ConfigFile $rest[0]) | Write-Output }
+                # panel kullanir: icerik gecici dosyadan okunur
+                'save' {
+                    if ($rest.Count -lt 2) { throw 'Kullanim: phpserver config save <kimlik> <dosya>' }
+                    Save-ConfigFile $rest[0] ([IO.File]::ReadAllText($rest[1], [Text.Encoding]::UTF8))
+                }
+                default { throw $usage }
+            }
+        }
+        'apache' {
+            if ($sub -ne 'conf') { throw 'Kullanim: phpserver apache conf [site]' }
+            if ($rest) { Edit-ConfigFile "apache-site:$($rest[0])" } else { Edit-ConfigFile 'apache' }
+        }
         'lan' {
             switch ($sub) {
                 'on' { Enable-Lan }
@@ -163,8 +209,7 @@ try {
                 'remove' { if (-not $rest) { throw 'Kullanim: phpserver php remove <dal>' }; Remove-PhpBranch $rest[0] }
                 'ini' {
                     $b = if ($rest) { $rest[0] } else { (Get-StackConfig).phpDefault }
-                    Start-Process notepad.exe (Get-PhpInfo $b).Ini
-                    Write-Info 'Kaydettikten sonra: phpserver restart apache'
+                    Edit-ConfigFile "php:$b"
                 }
                 default { Show-Help }
             }
@@ -192,6 +237,7 @@ try {
                 }
                 'php' { if ($rest.Count -lt 2) { throw 'Kullanim: phpserver site php <ad> <surum|default>' }; Set-SitePhp $rest[0] $rest[1] }
                 'remove' { if (-not $rest) { throw 'Kullanim: phpserver site remove <ad>' }; Remove-Site $rest[0] }
+                'cert' { if (-not $rest) { throw 'Kullanim: phpserver site cert <ad>' }; Update-SiteCert $rest[0] }
                 'lan' {
                     $usage = 'Kullanim: phpserver site lan <ad> on [port] | off'
                     if ($rest.Count -lt 2 -or @('on', 'off') -notcontains $rest[1]) { throw $usage }
@@ -214,6 +260,10 @@ try {
                     }
                 }
                 'use' { if (-not $rest) { throw 'Kullanim: phpserver db use <surum>' }; Set-ActiveMariaDb $rest[0] }
+                'conf' {
+                    $b = if ($rest) { $rest[0] } else { (Get-StackConfig).mariadbActive }
+                    Edit-ConfigFile "mariadb:$b"
+                }
                 'shell' {
                     $c = Get-StackConfig
                     $a = @('-uroot', '-h127.0.0.1', "-P$($c.ports.db)")

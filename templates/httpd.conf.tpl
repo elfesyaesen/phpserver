@@ -59,7 +59,6 @@ ErrorLog "{{ROOT}}/logs/apache/error.log"
 LogLevel warn
 LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"" combined
 LogFormat "%h %l %u %t \"%r\" %>s %b" common
-CustomLog "{{ROOT}}/logs/apache/access.log" common
 
 TypesConfig conf/mime.types
 AddType application/x-compress .Z
@@ -103,6 +102,16 @@ FcgidInitialEnv SystemDrive "C:"
 FcgidInitialEnv TEMP "{{ROOT}}/tmp"
 FcgidInitialEnv TMP "{{ROOT}}/tmp"
 FcgidInitialEnv PHP_FCGI_MAX_REQUESTS 10000
+
+# --- Kullanici ayarlari ----------------------------------------------
+# Kendi ayarlariniz: config\apache\custom.conf (panel: Araclar > Yapilandirma).
+# Buradan sonra yuklendigi icin yukaridaki degerleri gecersiz kilabilir.
+IncludeOptional "{{ROOT}}/config/apache/custom.conf"
+
+# custom.conf icinde "Define PHPSERVER_NO_ACCESS_LOG" varsa erisim loglari yazilmaz
+<IfDefine !PHPSERVER_NO_ACCESS_LOG>
+    CustomLog "{{ROOT}}/logs/apache/access.log" common
+</IfDefine>
 
 # --- Siteler ---------------------------------------------------------
 IncludeOptional "{{ROOT}}/generated/apache/sites/*.conf"

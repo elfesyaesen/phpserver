@@ -51,11 +51,44 @@ Panelden yapabilecekleriniz:
 - Her site için ayrı PHP sürümü seçme
 - Site ekleme ve silme
 - MariaDB sürümü değiştirme
-- php.ini düzenleme
+- PHP, MariaDB ve Apache ayarlarını kolayca değiştirme (bkz. [Ayarlar](#ayarlar))
 - Xdebug açma/kapama
 - Güncelleme ve geri alma
-- Logları görme
-- Sorun tespiti
+- Logları canlı izleme, arama ve filtreleme (bkz. [Loglar](#loglar))
+- Servis durumu, sorun tespiti ve tek tıkla düzeltme
+
+## Ayarlar
+
+Panelde **PHP → Ayarlar**, **MariaDB → Ayarlar**, **Siteler → Apache ayarları** düğmeleri ya da **Araçlar → Yapılandırma** sekmesi.
+
+- **Kolay ayarlar:** En çok değiştirilen ayarlar form olarak gelir: bellek sınırı, yükleme boyutu, çalışma süresi, hata gösterimi, saat dilimi, PHP eklentileri; MariaDB önbelleği, paket boyutu, SQL modu, yavaş sorgu logu; Apache zaman aşımı, log ayrıntısı, ek modüller.
+- **Dosya:** Dosyanın tamamı renklendirilmiş bir düzenleyicide açılır (satır numarası, Ctrl+F arama, Ctrl+S kaydet).
+- **Kaydetmeden önce** yapılacak değişiklik satır satır gösterilir. Sonra dosya kontrol edilir (Apache: `httpd -t`, PHP: `php -c`, MariaDB: `mariadbd`). Hata varsa dosya **kaydedilmez** ve hatalı satır işaretlenir. Servis yeni ayarla başlamazsa önceki dosyaya otomatik dönülür.
+- **Geçmiş:** Her kayıttan önce yedek alınır (son 10). Panelden farkı görüp tek tıkla geri yükleyebilirsiniz.
+
+| Ayar dosyası | Konum |
+|---|---|
+| Apache (tüm siteler) | `C:\phpserver\config\apache\custom.conf` |
+| Apache (tek site) | `C:\phpserver\config\apache\sites\<ad>.conf` (sitenin `<VirtualHost>` bloğuna eklenir) |
+| PHP | `C:\phpserver\php\<sürüm>\php.ini` |
+| MariaDB | `C:\phpserver\data\mariadb\<sürüm>\my.custom.ini` |
+
+phpserver'ın ürettiği `httpd.conf`, site sanal sunucuları ve `my.ini` her değişiklikte yeniden yazılır; bunları değiştirmeyin, yukarıdaki dosyaları kullanın. Panelde **Araçlar → Yapılandırma**'dan salt okunur olarak görüntüleyebilirsiniz.
+
+Siteye özel Apache ayarları için hazır örnekler vardır: güvenlik başlıkları, CORS, Node/Vite API vekili, WebSocket, klasör takma adı, ortam değişkeni, yönlendirme.
+
+## Loglar
+
+Panelde sol menüde **Loglar**. Apache, MariaDB, Mailpit, phpMyAdmin, her PHP sürümü ve her sitenin hata ve erişim logları tek yerde.
+
+- Satırlar seviyesine göre renklenir (hata, uyarı, bildirim); seviye düğmeleriyle süzülür.
+- Arama kutusu eşleşen satırları gösterir ve vurgular.
+- **Canlı takip** açıkken yeni satırlar 2 saniyede bir kendiliğinden gelir.
+- Erişim logları tablo olarak gösterilir; durum koduna (2xx/3xx/4xx/5xx) göre süzülür.
+- **İndir** ile dosyanın tamamını alabilir, **Temizle** ile boşaltabilirsiniz (geri alınamaz).
+- Okumadığınız yeni hata kaydı olan loglar menüde işaretlenir. Son 24 saatte PHP hatası varsa Genel Bakış'ta uyarı çıkar.
+
+Erişim loglarını hiç yazdırmak istemiyorsanız (disk tasarrufu) **Apache ayarları → Erişim logları**'nı kapatın.
 
 ## phpMyAdmin
 
@@ -98,13 +131,17 @@ phpserver site php projem default               varsayılana dön
 phpserver site list | remove <ad>
 
 phpserver php use 8.4                           varsayılan PHP
-phpserver php list | ini [8.5]
+phpserver php list | ini [8.5]                  ini: Not Defteri'nde düzenle, kontrol edip uygula
 phpserver php available                         kurulabilecek PHP dalları
 phpserver php install 8.7                       yeni PHP dalı kur (mevcutların yanına)
 phpserver php remove 8.3                        PHP dalını kaldır (varsayılan/kullanılan dal kaldırılamaz)
 
 phpserver db use 12.3                           aktif MariaDB
 phpserver db list | shell
+phpserver db conf [11.8]                        MariaDB ayarları (my.custom.ini)
+phpserver apache conf [site]                    Apache ayarları (genel ya da siteye özel)
+phpserver config list | history <kimlik>        ayar dosyaları ve yedekleri
+phpserver config restore <kimlik> <yedek>       yedeği geri yükle (önce kontrol edilir)
 
 phpserver pma                                   phpMyAdmin'i tarayıcıda aç
 phpserver pma install                           phpMyAdmin'i kur / onar
@@ -123,6 +160,8 @@ phpserver tld local                             alan adı uzantısını değişt
 
 phpserver status | start | stop | restart [apache|mariadb|mailpit]
 phpserver doctor                                sorun tespiti
+phpserver site cert <ad>                        sitenin SSL sertifikasını yenile
+phpserver info php 8.5 | apache | mariadb       php -i, Apache modülleri, MariaDB değişkenleri
 ```
 
 Projede `public\index.php` varsa (Laravel, Symfony vb.) belge kökü otomatik olarak `public` seçilir.
@@ -184,7 +223,7 @@ Notlar:
 
   `phpserver doctor` bu durumu tespit eder.
 - **Alan adı uzantısı `.local`.** Her site için hosts kaydı ve geçerli SSL sertifikası otomatik oluşturulur; `http://` adresleri `https://`'e yönlendirilir. Uzantıyı değiştirmek için `phpserver tld test` (tüm siteler yeni adla, yeni sertifikayla güncellenir).
-- **Ayarlar:** php.ini dosyaları `C:\phpserver\php\<sürüm>\php.ini` yolundadır ve aynı dalın yama güncellemelerinde korunur. MariaDB için kendi ayarlarınızı `C:\phpserver\data\mariadb\<sürüm>\my.custom.ini` dosyasına yazın.
+- **Ayarlar:** php.ini dosyaları aynı dalın yama güncellemelerinde korunur. Apache ve MariaDB için kendi ayarlarınız ayrı dosyalarda durur ve güncellemelerde korunur; bkz. [Ayarlar](#ayarlar).
 - **`curl.exe` uyarısı:** Windows'un `curl.exe` aracı yerel sertifikalarda iptal kontrolü hatası verir; `--ssl-no-revoke` ekleyin. Tarayıcılar ve PHP'nin curl'ü etkilenmez.
 - **Loglar:** `C:\phpserver\logs`
 

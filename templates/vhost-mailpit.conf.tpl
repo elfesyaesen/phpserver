@@ -25,5 +25,7 @@
     ProxyPassReverse /           http://127.0.0.1:{{UI_PORT}}/
 
     ErrorLog  "{{ROOT}}/logs/apache/mail-error.log"
-    CustomLog "{{ROOT}}/logs/apache/mail-access.log" combined
+    <IfDefine !PHPSERVER_NO_ACCESS_LOG>
+        CustomLog "{{ROOT}}/logs/apache/mail-access.log" combined
+    </IfDefine>
 </VirtualHost>

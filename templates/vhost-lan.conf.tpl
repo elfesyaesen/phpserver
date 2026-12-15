@@ -15,5 +15,10 @@
     </Directory>
 
     ErrorLog  "{{ROOT}}/logs/sites/{{NAME}}-error.log"
-    CustomLog "{{ROOT}}/logs/sites/{{NAME}}-access.log" combined
+    <IfDefine !PHPSERVER_NO_ACCESS_LOG>
+        CustomLog "{{ROOT}}/logs/sites/{{NAME}}-access.log" combined
+    </IfDefine>
+
+    # Siteye ozel ayarlar: config\apache\sites\{{NAME}}.conf
+    IncludeOptional "{{ROOT}}/config/apache/sites/{{NAME}}.conf"
 </VirtualHost>

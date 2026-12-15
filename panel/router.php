@@ -15,7 +15,7 @@
 declare(strict_types=1);
 
 // Not: dosya duzeyindeki const'lar calisma aninda tanimlanir; exit'ten once olmalilar.
-const ROOT = __DIR__ . '/..';
+define('ROOT', dirname(__DIR__));
 // D bayragi: $ sondaki satir sonunu kabul etmesin ("8.4\n" gecersiz)
 const RE_BRANCH = '/^\d+\.\d+$/D';
 const RE_BRANCH_OR_DEFAULT = '/^(\d+\.\d+|default)$/D';
@@ -50,12 +50,19 @@ if ($path === '/favicon.ico') {
     exit;
 }
 
-// Panelle gelen font (gizli bilgi degil; giris sayfasi da kullanir). Sadece bu dosya sunulur.
-if ($path === '/assets/InterVariable.woff2') {
-    header('Content-Type: font/woff2');
+// Panelle gelen dosyalar (gizli bilgi icermez; giris sayfasi da fontu kullanir). Sadece bu liste sunulur.
+// Arayuz dosyalari ?v=<surum> ile istenir; degistiklerinde adres degistigi icin uzun sure onbelleklenebilir.
+const ASSETS = [
+    '/assets/InterVariable.woff2' => 'font/woff2',
+    '/assets/app.css' => 'text/css; charset=utf-8',
+    '/assets/app.js' => 'text/javascript; charset=utf-8',
+    '/assets/boot.js' => 'text/javascript; charset=utf-8',
+];
+if (isset(ASSETS[$path])) {
+    header('Content-Type: ' . ASSETS[$path]);
     header('Cache-Control: public, max-age=31536000, immutable');
     header('X-Content-Type-Options: nosniff');
-    readfile(__DIR__ . '/assets/InterVariable.woff2');
+    readfile(__DIR__ . $path);
     exit;
 }
 
@@ -83,8 +90,24 @@ if ($path === '/api') {
         exit;
     }
     $in = json_decode((string) file_get_contents('php://input'), true) ?: [];
+    // log indirme: JSON degil dosyanin kendisi
+    if (($in['action'] ?? '') === 'log-download') {
+        try {
+            $f = log_path((string) ($in['which'] ?? ''));
+        } catch (InvalidArgumentException $e) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'output' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        header('Content-Type: text/plain; charset=utf-8');
+        header('Content-Disposition: attachment; filename="' . basename($f) . '"');
+        if (is_file($f)) {
+            readfile($f);
+        }
+        exit;
+    }
     try {
-        echo json_encode(api((string) ($in['action'] ?? ''), $in), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        echo json_encode(api((string) ($in['action'] ?? ''), $in), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     } catch (InvalidArgumentException $e) {
         http_response_code(400);
         echo json_encode(['ok' => false, 'output' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
@@ -101,7 +124,7 @@ if ($path !== '/') {
 }
 
 header('Content-Type: text/html; charset=utf-8');
-header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; form-action 'none'");
+header("Content-Security-Policy: default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
 if ($authed) {
     render_page();
 } else {
@@ -306,7 +329,147 @@ function api(string $action, array $in): array
             return ps($args);
 
         case 'doctor':
-            return ps(['doctor']);
+            $r = ps(['doctor', '-json']);
+            $start = strpos($r['output'], '{');
+            $d = $start === false ? null : json_decode(substr($r['output'], $start), true);
+            return $d ? ['ok' => true, 'doctor' => $d] : ['ok' => false, 'output' => $r['output']];
+
+        case 'services':
+            $r = ps(['services']);
+            $start = strpos($r['output'], '{');
+            $d = $start === false ? null : json_decode(substr($r['output'], $start), true);
+            return $d ? ['ok' => true, 'services' => $d] : ['ok' => false, 'output' => $r['output']];
+
+        case 'info':
+            $kind = need($in, 'kind', '/^(php|apache|mariadb)$/D', 'bilgi');
+            $args = ['info', $kind];
+            if ($kind === 'php') {
+                $args[] = need($in, 'branch', RE_BRANCH, 'surum');
+            }
+            return ps($args);
+
+        case 'hosts-sync':
+            return ps(['hosts', 'sync']);
+
+        case 'site-cert':
+            return ps(['site', 'cert', need($in, 'name', RE_NAME, 'site adi')]);
+
+        // ---- ayar dosyalari (yazma her zaman phpserver.ps1 uzerinden: dogrula, yedekle, uygula, gerekirse geri al)
+        case 'config-list':
+            return ['ok' => true, 'files' => config_list()];
+
+        case 'config-get':
+            $id = (string) ($in['id'] ?? '');
+            $f = config_file($id);
+            if (is_file($f['path'])) {
+                $content = (string) file_get_contents($f['path']);
+            } else {
+                $r = ps(['config', 'show', $id]);
+                if (!$r['ok']) {
+                    return $r;
+                }
+                $content = $r['output'] . "\r\n";
+            }
+            return ['ok' => true, 'content' => $content, 'path' => str_replace('/', '\\', $f['path']), 'exists' => is_file($f['path'])] + $f;
+
+        case 'config-save':
+            $id = (string) ($in['id'] ?? '');
+            config_file($id);
+            if (!is_string($in['content'] ?? null)) {
+                throw new InvalidArgumentException('Dosya icerigi metin olmali');
+            }
+            $content = $in['content'];
+            if (strlen($content) > 1024 * 1024) {
+                throw new InvalidArgumentException('Dosya cok buyuk (en fazla 1 MB)');
+            }
+            $dir = ROOT . '/tmp';
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0700, true);
+            }
+            $tmp = $dir . '/panel-config-' . bin2hex(random_bytes(8)) . '.txt';
+            if (file_put_contents($tmp, $content) === false) {
+                return ['ok' => false, 'output' => 'Gecici dosya yazilamadi'];
+            }
+            try {
+                return ps(['config', 'save', $id, realpath($tmp)]);
+            } finally {
+                @unlink($tmp);
+            }
+
+        case 'config-history':
+            $f = config_file((string) ($in['id'] ?? ''));
+            $list = [];
+            foreach ((array) glob(config_backup_dir($f['id']) . '/*.bak') as $b) {
+                $list[] = ['name' => basename($b), 'size' => filesize($b), 'time' => date('Y-m-d H:i:s', (int) filemtime($b))];
+            }
+            usort($list, fn($a, $b) => strcmp($b['name'], $a['name']));
+            return ['ok' => true, 'history' => $list];
+
+        case 'config-backup':
+            $f = config_file((string) ($in['id'] ?? ''));
+            $name = need($in, 'name', '/^\d{8}-\d{6}-\d{3}\.bak$/D', 'yedek');
+            $p = config_backup_dir($f['id']) . '/' . $name;
+            if (!is_file($p)) {
+                return ['ok' => false, 'output' => 'Yedek bulunamadi'];
+            }
+            return ['ok' => true, 'content' => file_get_contents($p)];
+
+        case 'config-restore':
+            $f = config_file((string) ($in['id'] ?? ''));
+            return ps(['config', 'restore', $f['id'], need($in, 'name', '/^\d{8}-\d{6}-\d{3}\.bak$/D', 'yedek')]);
+
+        // phpserver'in urettigi dosyalar: sadece okunur
+        case 'generated-get':
+            $id = (string) ($in['id'] ?? '');
+            if ($id === 'httpd') {
+                $p = ROOT . '/generated/apache/httpd.conf';
+            } elseif (preg_match('/^vhost:([a-z0-9]([a-z0-9-]*[a-z0-9])?)$/D', $id, $m) && site_exists($m[1])) {
+                $p = ROOT . '/generated/apache/sites/' . $m[1] . '.conf';
+            } elseif (preg_match('/^myini:(\d+\.\d+)$/D', $id, $m)) {
+                $p = ROOT . '/data/mariadb/' . $m[1] . '/my.ini';
+            } else {
+                throw new InvalidArgumentException("Gecersiz dosya: $id");
+            }
+            if (!is_file($p)) {
+                return ['ok' => false, 'output' => 'Dosya henuz olusturulmamis'];
+            }
+            return ['ok' => true, 'content' => file_get_contents($p), 'path' => str_replace('/', '\\', realpath($p))];
+
+        case 'php-ext':
+            $b = need($in, 'branch', RE_BRANCH, 'surum');
+            $list = [];
+            foreach ((array) glob(ROOT . "/php/$b/ext/php_*.dll") as $dll) {
+                $n = substr(basename($dll, '.dll'), 4);
+                if (!in_array($n, ['opcache', 'xdebug'], true)) {
+                    $list[] = $n;
+                }
+            }
+            sort($list);
+            return ['ok' => true, 'extensions' => $list];
+
+        case 'apache-mods':
+            $list = [];
+            foreach ((array) glob(ROOT . '/apache/current/modules/mod_*.so') as $so) {
+                $list[] = basename($so, '.so');
+            }
+            sort($list);
+            return ['ok' => true, 'modules' => $list];
+
+        // ---- loglar
+        case 'log-list':
+            return ['ok' => true, 'logs' => log_list()];
+
+        case 'log-clear':
+            $f = log_path((string) ($in['which'] ?? ''));
+            if (!is_file($f)) {
+                return ['ok' => true, 'output' => 'Log zaten bos'];
+            }
+            $fh = @fopen($f, 'r+');
+            if (!$fh || !ftruncate($fh, 0)) {
+                return ['ok' => false, 'output' => 'Log temizlenemedi (dosya kullaniliyor olabilir). Servisi durdurup tekrar deneyin.'];
+            }
+            fclose($fh);
+            return ['ok' => true, 'output' => 'Log temizlendi'];
 
         case 'pma-install':
             return ps(['pma', 'install']);
@@ -330,90 +493,232 @@ function api(string $action, array $in): array
         case 'xdebug':
             return ps(['xdebug', empty($in['on']) ? 'off' : 'on', need($in, 'branch', RE_BRANCH, 'surum')]);
 
-        case 'ini-get':
-            $b = need($in, 'branch', RE_BRANCH, 'surum');
-            $f = ROOT . "/php/$b/php.ini";
-            if (!is_file($f)) {
-                return ['ok' => false, 'output' => "PHP $b php.ini bulunamadi"];
-            }
-            return ['ok' => true, 'content' => file_get_contents($f), 'path' => realpath($f)];
-
-        case 'ini-save':
-            $b = need($in, 'branch', RE_BRANCH, 'surum');
-            $f = ROOT . "/php/$b/php.ini";
-            $content = (string) ($in['content'] ?? '');
-            if (!is_file($f) || strlen($content) < 10) {
-                return ['ok' => false, 'output' => 'Kaydedilemedi'];
-            }
-            copy($f, $f . '.bak');
-            file_put_contents($f, $content);
-            $check = php_check($b);
-            $r = ps(['rebuild']);
-            $r['output'] = ($check === '' ? "php.ini kaydedildi (yedek: php.ini.bak)\n" : "php.ini kaydedildi ama PHP uyari verdi:\n$check\n") . $r['output'];
-            return $r;
-
         case 'log':
-            $which = need($in, 'which', '/^(apache|mariadb|mailpit|php-\d+\.\d+|site-[a-z0-9-]+)$/D', 'log');
-            return ['ok' => true, 'content' => tail(log_path($which), 300)];
+            // offset verilirse sadece o noktadan sonra eklenenler doner (canli takip)
+            $which = (string) ($in['which'] ?? '');
+            $f = log_path($which);
+            $lines = max(50, min(5000, (int) ($in['lines'] ?? 1000)));
+            clearstatcache(true, $f);
+            $size = is_file($f) ? (int) filesize($f) : 0;
+            $base = ['ok' => true, 'which' => $which, 'size' => $size, 'offset' => $size, 'exists' => is_file($f), 'path' => str_replace('/', '\\', $f)];
+            if (isset($in['offset']) && is_int($in['offset']) && $in['offset'] >= 0 && $in['offset'] <= $size) {
+                $from = $in['offset'];
+                if ($size - $from <= 512 * 1024) {
+                    return $base + ['append' => true, 'content' => read_range($f, $from, $size - $from)];
+                }
+            }
+            return $base + ['append' => false, 'content' => tail($f, $lines)];
 
         default:
             throw new InvalidArgumentException("Bilinmeyen islem: $action");
     }
 }
 
-function php_check(string $branch): string
+// ---------------------------------------------------------------- ayar dosyalari
+
+function site_names(): array
 {
-    $exe = realpath(ROOT . "/php/$branch/php.exe");
-    $ini = realpath(ROOT . "/php/$branch/php.ini");
-    $p = proc_open([$exe, '-c', $ini, '-r', 'echo "";'], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, null, null, ['bypass_shell' => true]);
-    $out = trim((string) stream_get_contents($pipes[1]));
-    fclose($pipes[1]);
-    proc_close($p);
+    $n = [];
+    foreach ((array) glob(ROOT . '/config/sites/*.json') as $f) {
+        $n[] = basename($f, '.json');
+    }
+    sort($n);
+    return $n;
+}
+
+function site_exists(string $name): bool
+{
+    return preg_match(RE_NAME, $name) === 1 && is_file(ROOT . "/config/sites/$name.json");
+}
+
+function branches(string $dir, string $mustHave): array
+{
+    $list = [];
+    foreach ((array) glob(ROOT . "/$dir/*", GLOB_ONLYDIR) as $d) {
+        $b = basename($d);
+        if (preg_match(RE_BRANCH, $b) && file_exists("$d/$mustHave")) {
+            $list[] = $b;
+        }
+    }
+    usort($list, 'version_compare');
+    return array_reverse($list);
+}
+
+// Kimlik -> dosya. PowerShell tarafindaki Resolve-ConfigFile ile ayni eslemeyi yapar.
+function config_file(string $id): array
+{
+    if ($id === 'apache') {
+        return ['id' => $id, 'kind' => 'apache', 'label' => 'Apache (tüm siteler)', 'path' => ROOT . '/config/apache/custom.conf'];
+    }
+    if (preg_match('/^apache-site:(.+)$/D', $id, $m) && site_exists($m[1])) {
+        return ['id' => $id, 'kind' => 'apache', 'label' => 'Apache · ' . $m[1], 'site' => $m[1], 'path' => ROOT . "/config/apache/sites/{$m[1]}.conf"];
+    }
+    if (preg_match('/^mariadb:(\d+\.\d+)$/D', $id, $m) && in_array($m[1], branches('mariadb', 'bin/mariadbd.exe'), true)) {
+        return ['id' => $id, 'kind' => 'mariadb', 'label' => 'MariaDB ' . $m[1], 'branch' => $m[1], 'path' => ROOT . "/data/mariadb/{$m[1]}/my.custom.ini"];
+    }
+    if (preg_match('/^php:(\d+\.\d+)$/D', $id, $m) && in_array($m[1], branches('php', 'php-cgi.exe'), true)) {
+        return ['id' => $id, 'kind' => 'php', 'label' => 'PHP ' . $m[1], 'branch' => $m[1], 'path' => ROOT . "/php/{$m[1]}/php.ini"];
+    }
+    throw new InvalidArgumentException("Gecersiz ayar dosyasi: $id");
+}
+
+function config_backup_dir(string $id): string
+{
+    return ROOT . '/config/backups/' . str_replace(':', '-', $id);
+}
+
+function config_list(): array
+{
+    $ids = array_merge(['apache'], array_map(fn($b) => "php:$b", branches('php', 'php-cgi.exe')),
+        array_map(fn($b) => "mariadb:$b", branches('mariadb', 'bin/mariadbd.exe')), array_map(fn($n) => "apache-site:$n", site_names()));
+    $out = [];
+    foreach ($ids as $id) {
+        $f = config_file($id);
+        $f['exists'] = is_file($f['path']);
+        $f['mtime'] = $f['exists'] ? date('Y-m-d H:i', (int) filemtime($f['path'])) : null;
+        $f['backups'] = count((array) glob(config_backup_dir($id) . '/*.bak'));
+        $f['path'] = str_replace('/', '\\', $f['path']);
+        $out[] = $f;
+    }
     return $out;
 }
 
+// ---------------------------------------------------------------- loglar
+// Kimlikler: apache, apache-access, pma, pma-access, mariadb, mailpit, php:<dal>, site:<ad>, access:<ad>
+
 function log_path(string $which): string
 {
-    $stack = json_decode((string) file_get_contents(ROOT . '/config/stack.json'), true) ?: [];
-    if ($which === 'apache') {
-        return ROOT . '/logs/apache/error.log';
-    }
-    if ($which === 'mailpit') {
-        return ROOT . '/logs/mailpit/mailpit.log';
+    static $fixed = [
+        'apache' => '/logs/apache/error.log',
+        'apache-access' => '/logs/apache/access.log',
+        'pma' => '/logs/apache/phpmyadmin-error.log',
+        'pma-access' => '/logs/apache/phpmyadmin-access.log',
+        'mailpit' => '/logs/mailpit/mailpit.log',
+    ];
+    if (isset($fixed[$which])) {
+        return ROOT . $fixed[$which];
     }
     if ($which === 'mariadb') {
-        return ROOT . '/logs/mariadb/mariadb-' . ($stack['mariadbActive'] ?? '') . '.err';
+        $stack = json_decode((string) file_get_contents(ROOT . '/config/stack.json'), true) ?: [];
+        $b = (string) ($stack['mariadbActive'] ?? '');
+        if (!preg_match(RE_BRANCH, $b)) {
+            throw new InvalidArgumentException('Aktif MariaDB surumu bilinmiyor');
+        }
+        return ROOT . "/logs/mariadb/mariadb-$b.err";
     }
-    if (str_starts_with($which, 'php-')) {
-        return ROOT . '/logs/php/php' . substr($which, 4) . '-error.log';
+    if (preg_match('/^php:(\d+\.\d+)$/D', $which, $m)) {
+        return ROOT . "/logs/php/php{$m[1]}-error.log";
     }
-    return ROOT . '/logs/sites/' . substr($which, 5) . '-error.log';
+    if (preg_match('/^(site|access):(.+)$/D', $which, $m) && site_exists($m[2])) {
+        return ROOT . "/logs/sites/{$m[2]}-" . ($m[1] === 'site' ? 'error' : 'access') . '.log';
+    }
+    throw new InvalidArgumentException("Gecersiz log: $which");
+}
+
+function log_list(): array
+{
+    $stack = json_decode((string) file_get_contents(ROOT . '/config/stack.json'), true) ?: [];
+    $items = [
+        ['apache', 'Servisler', 'Apache hata logu', 'error'],
+        ['apache-access', 'Servisler', 'Apache erişim logu', 'access'],
+        ['mariadb', 'Servisler', 'MariaDB ' . ($stack['mariadbActive'] ?? ''), 'error'],
+    ];
+    if (is_dir(ROOT . '/mailpit')) {
+        $items[] = ['mailpit', 'Servisler', 'Mailpit', 'error'];
+    }
+    if (is_dir(ROOT . '/phpmyadmin')) {
+        $items[] = ['pma', 'Servisler', 'phpMyAdmin hata logu', 'error'];
+        $items[] = ['pma-access', 'Servisler', 'phpMyAdmin erişim logu', 'access'];
+    }
+    foreach (branches('php', 'php-cgi.exe') as $b) {
+        $items[] = ["php:$b", 'PHP', "PHP $b hata logu", 'php'];
+    }
+    foreach (site_names() as $n) {
+        $items[] = ["site:$n", 'Siteler', $n, 'error', $n];
+        $items[] = ["access:$n", 'Siteler', $n, 'access', $n];
+    }
+    $out = [];
+    foreach ($items as $it) {
+        $f = log_path($it[0]);
+        clearstatcache(true, $f);
+        $e = is_file($f);
+        $row = ['id' => $it[0], 'group' => $it[1], 'label' => $it[2], 'kind' => $it[3], 'site' => $it[4] ?? null,
+            'size' => $e ? (int) filesize($f) : 0, 'mtime' => $e ? (int) filemtime($f) : null];
+        if ($it[3] === 'php' && $e) {
+            $row['recent'] = php_recent($f);
+        }
+        $out[] = $row;
+    }
+    return $out;
+}
+
+// PHP logunun sonundan son 24 saatteki hata/uyari sayisi
+function php_recent(string $file): array
+{
+    $r = ['errors' => 0, 'warnings' => 0];
+    $since = time() - 86400;
+    $data = read_range($file, max(0, (int) filesize($file) - 256 * 1024), 256 * 1024);
+    if (!preg_match_all('/^\[([^\]]+)\] PHP (Fatal error|Parse error|Warning|Deprecated|Notice)/m', $data, $m, PREG_SET_ORDER)) {
+        return $r;
+    }
+    foreach ($m as $x) {
+        // ornek: "15-Dec-2026 10:00:00 Europe/Istanbul" ya da "15-Dec-2026 10:00:00 UTC"
+        $parts = explode(' ', $x[1]);
+        try {
+            $tz = new DateTimeZone($parts[2] ?? 'UTC');
+        } catch (Throwable) {
+            $tz = new DateTimeZone('UTC');
+        }
+        $t = DateTime::createFromFormat('d-M-Y H:i:s', ($parts[0] ?? '') . ' ' . ($parts[1] ?? ''), $tz);
+        if (!$t || $t->getTimestamp() < $since) {
+            continue;
+        }
+        if (str_ends_with($x[2], 'error')) {
+            $r['errors']++;
+        } elseif ($x[2] === 'Warning') {
+            $r['warnings']++;
+        }
+    }
+    return $r;
+}
+
+function read_range(string $file, int $from, int $len): string
+{
+    if ($len <= 0 || !is_file($file)) {
+        return '';
+    }
+    $fh = fopen($file, 'rb');
+    fseek($fh, $from);
+    $data = (string) fread($fh, $len);
+    fclose($fh);
+    return $data;
 }
 
 function tail(string $file, int $lines): string
 {
     if (!is_file($file)) {
-        return '(log dosyasi henuz yok)';
+        return '';
     }
     $size = (int) filesize($file);
-    if ($size === 0) {
-        return '(log bos)';
-    }
-    $fh = fopen($file, 'rb');
-    $read = min($size, 256 * 1024);
-    fseek($fh, -$read, SEEK_END);
-    $data = (string) fread($fh, $read);
-    fclose($fh);
+    $read = min($size, max(256 * 1024, $lines * 400), 4 * 1024 * 1024);
+    $data = read_range($file, $size - $read, $read);
     $all = preg_split('/\r?\n/', rtrim($data));
-    $text = implode("\n", array_slice($all, -$lines));
-    return preg_match('//u', $text) ? $text : utf8_from_oem($text);
+    if ($read < $size) {
+        array_shift($all);   // yarim kalan ilk satir
+    }
+    return implode("\n", array_slice($all, -$lines));
 }
 
 // ---------------------------------------------------------------- arayuz
 // Arayuz panel/ui.html dosyasindadir.
+// {{V}}: arayuz dosyalarinin degisiklik zamani; guncellemeden sonra tarayici eski kopyayi kullanmaz
 function render_page(): void
 {
-    readfile(__DIR__ . '/ui.html');
+    $v = 0;
+    foreach (['app.css', 'app.js', 'boot.js'] as $f) {
+        $v = max($v, (int) @filemtime(__DIR__ . "/assets/$f"));
+    }
+    echo str_replace('{{V}}', (string) $v, (string) file_get_contents(__DIR__ . '/ui.html'));
 }
 
 // Oturumu olmayanlara gosterilen sayfa: gizli bilgi icermez. Dugme phpserver-panel:// baglantisiyla
